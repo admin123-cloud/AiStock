@@ -21,7 +21,7 @@ RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements-worker.txt ./
-RUN pip install --default-timeout=60 -i https://pypi.tuna.tsinghua.edu.cn/simple -c requirements.txt -r requirements-worker.txt \
+RUN pip install --default-timeout=60 -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements-worker.txt \
     && python -c "import numpy, pandas, scipy, lightgbm, polars; assert numpy.__version__.startswith('1.26.'), numpy.__version__; print('WORKER_ABI_OK', numpy.__version__, pandas.__version__, scipy.__version__, lightgbm.__version__, polars.__version__)"
 
 ENV PYTHONPATH=/app
