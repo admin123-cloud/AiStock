@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import type * as echarts from 'echarts'
 import { Badge } from '@/components/catalyst/badge'
 import { Button } from '@/components/catalyst/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/catalyst/table'
 import { EChart } from '@/components/EChart'
 import { Card, EmptyState, PageHeader, SectionTitle, StatCard } from '@/components/ui'
-import { AR47HistoricalTradesCard } from './AR47HistoricalTradesCard'
+import BrokerAccounts from '@/views/operations/BrokerAccounts'
 import { getG3AR45Review, type G3AR45ReviewResponse } from '@/api/g3'
+
+type ReviewTab = 'review' | 'accounts'
 
 const PERIOD_OPTIONS = [
   { label: '近 7 日', value: 7 },
@@ -29,11 +31,30 @@ const fmtPct = (v?: number | null, digits = 2): string => {
 }
 
 export default function G3Review() {
+  const location = useLocation()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const activeTab: ReviewTab =
+    searchParams.get('tab') === 'accounts' ||
+    ((location.pathname === '/g3/accounts' || location.pathname === '/accounts') &&
+      searchParams.get('tab') !== 'review')
+      ? 'accounts'
+      : 'review'
+
   const [days, setDays] = useState<number>(30)
   const [data, setData] = useState<G3AR45ReviewResponse | null>(null)
   const [loading, setLoading] = useState<boolean>(false)
   const [error, setError] = useState<string>('')
   const [expandedDay, setExpandedDay] = useState<string | null>(null)
+
+  const switchTab = (next: ReviewTab) => {
+    const params = new URLSearchParams(searchParams)
+    if (next === 'review') {
+      params.delete('tab')
+    } else {
+      params.set('tab', next)
+    }
+    setSearchParams(params, { replace: true })
+  }
 
   const load = useCallback(async (targetDays: number) => {
     setLoading(true)
@@ -50,8 +71,10 @@ export default function G3Review() {
   }, [])
 
   useEffect(() => {
-    void load(days)
-  }, [days, load])
+    if (activeTab === 'review') {
+      void load(days)
+    }
+  }, [activeTab, days, load])
 
   const navChartOption = useMemo<echarts.EChartsCoreOption | null>(() => {
     const pts = data?.nav_curve || []
@@ -119,34 +142,78 @@ export default function G3Review() {
   return (
     <div className="flex w-full flex-col gap-4">
       <PageHeader
-        title="AR4.7 实盘复盘与真钱归因"
+        title="账户与复盘"
         subtitle={
           data
-            ? `主力账号 ${data.account.label}（总资产 ${fmtYuan(data.account.total_assets, false)} · 现仓位 ${data.account.position_pct}%）· 真实盈亏归因 × Shadow 执行对账 × AI 交易教练`
-            : '围绕主力账号真实资金、Shadow 计划单执行对账与三腿策略盈亏拆解的盘后复盘中心'
+            ? `主力账号 ${data.account.label}（总资产 ${fmtYuan(data.account.total_assets, false)} · 现仓位 ${data.account.position_pct}%）· 实盘净值归因 × Shadow 滑点审计 × 双账号资金成交明细`
+            : '围绕实盘净值归因、Shadow 计划执行对账、AI 教练复盘与双账号资金成交明细的统一复盘中心'
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            {PERIOD_OPTIONS.map((opt) =>
-              days === opt.value ? (
-                <Button key={opt.value} onClick={() => setDays(opt.value)}>
-                  {opt.label}
+            {activeTab === 'review' && (
+              <>
+                {PERIOD_OPTIONS.map((opt) =>
+                  days === opt.value ? (
+                    <Button key={opt.value} onClick={() => setDays(opt.value)}>
+                      {opt.label}
+                    </Button>
+                  ) : (
+                    <Button key={opt.value} outline onClick={() => setDays(opt.value)}>
+                      {opt.label}
+                    </Button>
+                  )
+                )}
+                <Button outline disabled={loading} onClick={() => void load(days)}>
+                  {loading ? '刷新中…' : '刷新'}
                 </Button>
-              ) : (
-                <Button key={opt.value} outline onClick={() => setDays(opt.value)}>
-                  {opt.label}
-                </Button>
-              )
+              </>
             )}
-            <Button outline disabled={loading} onClick={() => void load(days)}>
-              {loading ? '刷新中…' : '刷新'}
-            </Button>
             <Link to="/g3/desk" className="text-xs font-medium text-amber-300 hover:text-amber-200">
               返回实战交易台 →
             </Link>
           </div>
         }
       />
+
+      {/* 精简双 Tab：实盘复盘与归因 / 双账号资金与成交明细 */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 pb-3">
+        <div className="inline-flex rounded-xl border border-zinc-800 bg-zinc-900/80 p-1">
+          <button
+            type="button"
+            onClick={() => switchTab('review')}
+            className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'review'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-100'
+            }`}
+          >
+            📊 实盘复盘与归因
+          </button>
+          <button
+            type="button"
+            onClick={() => switchTab('accounts')}
+            className={`rounded-lg px-4 py-1.5 text-xs font-semibold transition ${
+              activeTab === 'accounts'
+                ? 'bg-blue-600 text-white shadow-sm'
+                : 'text-zinc-400 hover:text-zinc-100'
+            }`}
+          >
+            💼 双账号资金与成交明细
+          </button>
+        </div>
+
+        <div className="text-xs text-zinc-400">
+          历史回测逐笔明细请前往{' '}
+          <Link to="/g3/backtest" className="font-medium text-blue-400 hover:underline">
+            历史回测验真
+          </Link>
+        </div>
+      </div>
+
+      {activeTab === 'accounts' ? (
+        <BrokerAccounts embedded />
+      ) : (
+        <>
 
       {error && (
         <div className="rounded-lg border border-red-500/40 bg-red-950/30 px-4 py-2.5 text-sm text-red-200">
@@ -233,9 +300,13 @@ export default function G3Review() {
         <Card>
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <SectionTitle title="2. 三大策略腿真钱持仓归因（一眼分清：是策略在亏，还是历史旧底仓在拖累）" />
-            <Link to="/g3/accounts" className="text-xs text-sky-300 hover:text-sky-200">
-              前往资金账号与做T处理旧底仓 →
-            </Link>
+            <button
+              type="button"
+              onClick={() => switchTab('accounts')}
+              className="text-xs text-sky-300 hover:text-sky-200"
+            >
+              查看双账号资金与当日成交明细 →
+            </button>
           </div>
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             {data.legs.map((leg) => (
@@ -462,9 +533,8 @@ export default function G3Review() {
           </div>
         </Card>
       )}
-
-      {/* AR4.7 / AR4.6 历史复盘逐笔交易明细（支持一键切换） */}
-      <AR47HistoricalTradesCard title="历史复盘 · AR4.7 / AR4.6 每笔交易详细信息（支持切换）" />
+        </>
+      )}
     </div>
   )
 }

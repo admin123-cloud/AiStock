@@ -45,11 +45,10 @@ const NAV_ICONS: Record<string, ComponentType> = {
   '/sectors': Squares2X2Icon,
   '/g3/desk': ComputerDesktopIcon,
   '/g3/ai-live': ArrowTrendingUpIcon,
+  '/g3/signals': ArrowTrendingUpIcon,
   '/g3/review': ClockIcon,
   '/g3/mainwave': ArrowTrendingUpIcon,
-  '/g3/mining': MagnifyingGlassIcon,
   '/g3/backtest': ChartBarIcon,
-  '/g3/settings': ShieldCheckIcon,
   '/data/health': HeartIcon,
   '/kline-check': ClipboardDocumentCheckIcon,
   '/accounts': ShieldCheckIcon,
@@ -265,7 +264,7 @@ function AppSidebar() {
             <button
               type="button"
               onClick={() => toggleGroup(group.key)}
-              className="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-xs font-semibold uppercase tracking-wide text-zinc-500 transition-colors hover:bg-zinc-950/5 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/5 dark:hover:text-zinc-200"
+              className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-xs font-semibold uppercase tracking-wide text-zinc-500 transition-colors hover:bg-zinc-950/5 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/5 dark:hover:text-zinc-200"
             >
               <ChevronRightIcon
                 className={`size-3.5 transition-transform ${expanded.includes(group.key) || keyword ? 'rotate-90' : ''}`}

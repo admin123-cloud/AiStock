@@ -27,12 +27,12 @@ const page = (path: string, name: string, meta: RouteMeta, loader: () => Promise
 })
 
 export const routes: AppRoute[] = [
-  // 兼容旧书签 /accounts -> 自动落入 G3 资金账号与做T 中心
+  // 兼容旧书签 /accounts -> 自动落入账户与复盘（双账号资金与成交明细 Tab）
   page(
     '/accounts',
     'BrokerAccountsLegacy',
-    { title: '资金账号与做T', group: 'gen3', hiddenInNav: true },
-    () => import('@/views/g3/G3Accounts')
+    { title: '账户与复盘', group: 'gen3', groupLabel: 'G3 AI 交易系统', hiddenInNav: true },
+    () => import('@/views/g3/G3Review')
   ),
   page(
     '/system/tasks',
@@ -102,12 +102,6 @@ export const routes: AppRoute[] = [
     () => import('@/views/g3/G3AiLive')
   ),
   page(
-    '/g3/accounts',
-    'G3Accounts',
-    { title: 'G3 资金账号与做T', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 2, navLabel: '资金账号与做T' },
-    () => import('@/views/g3/G3Accounts')
-  ),
-  page(
     '/g3/signals',
     'G3Signals',
     { title: '选股雷达', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 3, navLabel: '选股雷达' },
@@ -116,7 +110,7 @@ export const routes: AppRoute[] = [
   page(
     '/g3/review',
     'G3Review',
-    { title: 'G3 实盘复盘与归因', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 4, navLabel: '实盘复盘与归因' },
+    { title: '账户与复盘', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 4, navLabel: '账户与复盘' },
     () => import('@/views/g3/G3Review')
   ),
   page(
@@ -125,13 +119,19 @@ export const routes: AppRoute[] = [
     { title: 'G3 历史回测与防幻觉验真', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 5, navLabel: '历史回测验真' },
     () => import('@/views/g3/G3Backtest')
   ),
-  page(
-    '/g3/lab',
-    'G3Lab',
-    { title: 'G3 策略研投与设置', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 6, navLabel: '策略研投与设置' },
-    () => import('@/views/g3/G3Lab')
-  ),
   // 兼容旧书签路径（不在左侧菜单显示，零断链）
+  page(
+    '/g3/accounts',
+    'G3AccountsLegacy',
+    { title: '账户与复盘', group: 'gen3', hiddenInNav: true },
+    () => import('@/views/g3/G3Review')
+  ),
+  page(
+    '/g3/t-workbench',
+    'G3TWorkbenchLegacy',
+    { title: '底仓做T工作台', group: 'gen3', hiddenInNav: true },
+    () => import('@/views/g3/G3TTradeWorkbench')
+  ),
   page(
     '/g3/mainwave',
     'G3MainwaveLegacy',
@@ -139,16 +139,22 @@ export const routes: AppRoute[] = [
     () => import('@/views/g3/G3Signals')
   ),
   page(
+    '/g3/lab',
+    'G3LabLegacy',
+    { title: '系统运行状态', group: 'system', hiddenInNav: true },
+    () => import('@/views/operations/SystemConfig')
+  ),
+  page(
     '/g3/mining',
     'G3MiningLegacy',
-    { title: 'G3 策略研投与设置', group: 'gen3', hiddenInNav: true },
-    () => import('@/views/g3/G3Lab')
+    { title: '系统运行状态', group: 'system', hiddenInNav: true },
+    () => import('@/views/operations/SystemConfig')
   ),
   page(
     '/g3/settings',
     'G3SettingsLegacy',
-    { title: 'G3 策略研投与设置', group: 'gen3', hiddenInNav: true },
-    () => import('@/views/g3/G3Lab')
+    { title: '系统运行状态', group: 'system', hiddenInNav: true },
+    () => import('@/views/operations/SystemConfig')
   ),
   page(
     '/gen3/state-alpha',

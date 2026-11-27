@@ -135,8 +135,8 @@ export default function G3Desk() {
             <Link to="/g3/ai-live">
               <Button outline>📡 AI 盘面直播 →</Button>
             </Link>
-            <Link to="/g3/accounts?tab=ttrade">
-              <Button outline>资金与做T →</Button>
+            <Link to="/g3/review?tab=accounts">
+              <Button outline>账户与复盘 →</Button>
             </Link>
             <Link to="/g3/signals">
               <Button outline>选股雷达 →</Button>
@@ -181,8 +181,8 @@ export default function G3Desk() {
                     .join(' · ')}
                 </span>
               </div>
-              <Link to="/g3/accounts?tab=ttrade" className="font-semibold text-red-300 hover:underline">
-                前往资金账号与做T处置 →
+              <Link to="/g3/review?tab=accounts" className="font-semibold text-red-300 hover:underline">
+                前往账户与复盘核对 →
               </Link>
             </div>
           )}
@@ -564,7 +564,7 @@ export default function G3Desk() {
         onRadarUpdated={(nextRadar) => setRadar(nextRadar)}
         onPlanUpdated={(nextPlan) => setPlan(nextPlan)}
         onPrefillOrder={() => {
-          navigate('/g3/accounts?tab=ttrade')
+          navigate('/g3/review?tab=accounts')
         }}
         onAddWatchlist={(code, name) => {
           void (async () => {

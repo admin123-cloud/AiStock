@@ -561,8 +561,8 @@ export default function AR3DualCorePanel({
                 <Link to="/g3/signals" className="font-semibold text-amber-300 hover:text-amber-200">
                   展开 15 只 ETF 全景 & F2A/F3A 选股排雷 →
                 </Link>
-                <Link to="/g3/accounts" className="font-medium text-sky-300 hover:text-sky-200">
-                  资金账号与底仓做T →
+                <Link to="/g3/review?tab=accounts" className="font-medium text-sky-300 hover:text-sky-200">
+                  账户与复盘 →
                 </Link>
               </div>
             </div>

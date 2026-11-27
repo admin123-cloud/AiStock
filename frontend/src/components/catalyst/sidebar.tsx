@@ -29,7 +29,7 @@ export function SidebarBody({ className, ...props }: React.ComponentPropsWithout
       {...props}
       className={clsx(
         className,
-        'flex flex-1 flex-col overflow-y-auto p-4 [&>[data-slot=section]+[data-slot=section]]:mt-8'
+        'flex flex-1 flex-col overflow-y-auto px-3 py-2.5 [&>[data-slot=section]+[data-slot=section]]:mt-2.5 [&>[data-slot=section]+[data-slot=section]]:border-t [&>[data-slot=section]+[data-slot=section]]:border-zinc-950/5 [&>[data-slot=section]+[data-slot=section]]:pt-2.5 dark:[&>[data-slot=section]+[data-slot=section]]:border-white/5'
       )}
     />
   )

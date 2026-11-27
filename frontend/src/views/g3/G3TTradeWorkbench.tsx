@@ -730,7 +730,7 @@ export default function G3TTradeWorkbench() {
             <Button outline onClick={() => void load(true, false)} disabled={loading}>
               {loading ? '刷新中…' : '刷新行情'}
             </Button>
-            <Link to="/g3/lab?tab=settings">
+            <Link to="/system-config">
               <Button plain>微信推送设置 →</Button>
             </Link>
           </div>
