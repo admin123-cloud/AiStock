@@ -162,3 +162,10 @@ def test_panic_campaign_freezes_defensive_etf_and_premarket_pause_policy(tmp_pat
         r_pre = adv.run_acct1_advisor(mode="premarket", dry_run=False, now_bj=now, base_dir=tmp_path, overview_override=overview, radar_override=radar)
         assert r_pre["notify"]["detail"] == "paused_by_policy"
         mock_wx.assert_not_called()
+
+
+def test_f3a_ashape_drawdown_guard_constant():
+    """验证 F3A 极端 A 字杀尾部护栏阈值锁定在 -20.0%（严禁过紧至 -15% 误杀黄金洗盘真龙）。"""
+    from services.mining.ar3_dual_core_live import F3A_MAX_DD_FROM_HIGH20_PCT
+
+    assert F3A_MAX_DD_FROM_HIGH20_PCT == -20.0

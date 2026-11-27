@@ -37,6 +37,7 @@ HK_TECH_ETF_CODES = frozenset({"513180.SH", "513050.SH"})
 CORE_CROSS_ASSET_CLASSES = ("cn_broad", "cn_dividend", "gold", "commodity", "overseas", "bond")
 VALID_STOCK_MODES = ("ab_blend", "auto_lag_me20", "f2a_trend", "f3a_pullback")
 VALID_ETF_MODES = ("regime_focus", "risk_adj_mom")
+F3A_MAX_DD_FROM_HIGH20_PCT = -20.0  # F3A 极端 A 字杀尾部风控护栏（2023~2026 物理单账户消融实证：仅限 F3A、严禁严于 -20%）
 
 STOCK_MODE_META: dict[str, dict[str, Any]] = {
     "ab_blend": {
@@ -508,7 +509,7 @@ def _compute_stock_scan_base() -> dict[str, Any]:
 
     kline = _ch_query_df(
         f"""
-        SELECT code, toString(trade_date) AS trade_date, open, close, amount
+        SELECT code, toString(trade_date) AS trade_date, open, high, close, amount
         FROM stock.kline_daily FINAL
         WHERE trade_date >= '{start_dt}' AND trade_date <= '{latest_dt}'
           AND close > 0 AND amount > 0
@@ -566,6 +567,7 @@ def _compute_stock_scan_base() -> dict[str, Any]:
     ma20 = g["close"].rolling(20, min_periods=20).mean().reset_index(level=0, drop=True)
     ma60 = g["close"].rolling(60, min_periods=45).mean().reset_index(level=0, drop=True)
     amt20 = g["amount"].rolling(20, min_periods=15).mean().reset_index(level=0, drop=True)
+    high20 = g["high"].rolling(20, min_periods=5).max().reset_index(level=0, drop=True)
 
     kline["above_ma20"] = (kline["close"] > ma20).astype(np.int8)
     kline["ma_bull_align"] = ((ma5 > ma10) & (ma10 > ma20)).astype(np.int8)
@@ -573,6 +575,7 @@ def _compute_stock_scan_base() -> dict[str, Any]:
     kline["ma10_bias_pct"] = (kline["close"] / (ma10 + 1e-6) - 1.0) * 100.0
     kline["vol_ratio_20d"] = kline["amount"] / (amt20 + 1.0)
     kline["amt_20d_yi"] = amt20 / 1e8
+    kline["dd_from_high20_pct"] = (kline["close"] / (high20 + 1e-6) - 1.0) * 100.0
 
     # 前向 5 日真实撮合收益（严格仅用于历史 T-25 ~ T-6 的近 20 日赚钱效应评估，绝不进入选股逻辑！）
     kline["next_open"] = g["open"].shift(-1)
@@ -676,6 +679,7 @@ def _compute_stock_scan_base() -> dict[str, Any]:
             & (df["ma10_bias_pct"].between(-3.0, 2.0))
             & (df["ret_1d_pct"] > 0.5)
             & (df["vol_ratio_20d"] <= 1.3)
+            & (df["dd_from_high20_pct"] >= F3A_MAX_DD_FROM_HIGH20_PCT)
         )
         sub = df.loc[m].copy()
         if sub.empty:
@@ -849,6 +853,7 @@ def _scan_f2a_f3a_and_money_effect(
                 "rs_20d_pct": round(float(r.rs_20d_vs_hs300), 2) if pd.notna(r.rs_20d_vs_hs300) else 0.0,
                 "amt_20d_yi": round(float(r.amt_20d_yi), 2) if pd.notna(r.amt_20d_yi) else 0.0,
                 "ma10_bias_pct": round(float(r.ma10_bias_pct), 2) if pd.notna(r.ma10_bias_pct) else 0.0,
+                "dd_from_high20_pct": round(float(r.dd_from_high20_pct), 2) if pd.notna(getattr(r, "dd_from_high20_pct", np.nan)) else None,
                 "vol_ratio_20d": round(float(r.vol_ratio_20d), 2) if pd.notna(r.vol_ratio_20d) else 0.0,
                 "notice_date": str(r.notice_date or ""),
                 "report_date": str(r.report_date or ""),

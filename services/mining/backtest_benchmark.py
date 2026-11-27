@@ -677,6 +677,9 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                 & (df["ret_1d_pct"] > 0.5)
                 & (df["vol_ratio_20d"] <= 1.3)
             )
+            if "dist_to_hi20_pct" in df.columns:
+                # AR4.6 F3A 极端 A 字杀尾部风控护栏（2023~2026 物理单账户消融实证：仅限 F3A、严禁严于 -20%）
+                m = m & (df["dist_to_hi20_pct"] >= -20.0)
             sub = df.loc[m].copy()
             if sub.empty:
                 return sub
