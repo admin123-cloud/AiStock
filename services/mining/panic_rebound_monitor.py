@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""AR4.6 极端恐慌冰点 30m K线右侧狙击引擎（原 AR2_2A_Panic_Rev18 升级版）。
+"""AR4.7 极端恐慌冰点 30m K线右侧狙击引擎（原 AR2_2A_Panic_Rev18 升级版）。
 
 全市场 4 年（2023~2026，941 交易日，ClickHouse 真实 30m/15m 分钟线）零未来函数实证依据：
 - 触发条件：T-1 全市场站上 MA20 宽度 <= 18.0%（极端恐慌冰点）且盘中 10:30~14:30 创业板指(399006.SZ) + 中证1000(000852.SH)
   30m K线双收阳且等权日内涨幅 >= +0.80%（收盘兜底 >= +0.50%）；
-- AR4.6 核心升级标的：下根 30m 开盘半仓 50% 切入 10 万可执行 AB_BLEND Top4 抗跌真龙（4槽池化弹性分配 pooled_flex 1.25x + 自适应单手门槛 ≤1.8万，科创板 200 股，同业限 1）
+- AR4.7 核心升级标的：下根 30m 开盘半仓 50% 切入 10 万可执行 AB_BLEND Top4 抗跌真龙（4槽池化弹性分配 pooled_flex 1.25x + 自适应单手门槛 ≤1.8万，科创板 200 股，同业限 1）
   + 50% 非 A 股逆波避险 ETF（取代旧版 60% 宽基 ETF）；
 - 熊市 B 档退出纪律：逐票硬止损 -6% / 浮盈 >= +5% 后自峰值回撤 -3.5% 移动追踪止盈 / 持满 <= 5 日或宽度 >= 38% 离场；
   严禁错过 T0 后在 T+1 次日高开 >= +2.0% 追买！
@@ -46,7 +46,7 @@ def allocate_panic_ab_pooled_flex(
     existing_industries: Optional[set[str]] = None,
     existing_spent_yuan: float = 0.0,
 ) -> dict[str, Any]:
-    """AR4.6 极端冰点 4 槽池化弹性整手分配器（pooled_flex + 自适应单手门槛，名义总仓位严守 target_weight_pct）。
+    """AR4.7 极端冰点 4 槽池化弹性整手分配器（pooled_flex + 自适应单手门槛，名义总仓位严守 target_weight_pct）。
 
     两阶段水填充（2-pass water-fill）：
     1. Pass 1（保槽择优）：按 AB_BLEND 排序择取最多 `slots_to_fill` 只同业不重复、且单手成本在自适应弹性门槛内的标的，
@@ -446,7 +446,7 @@ def evaluate_panic_rebound_signal(
     pair_avg_chg = round(sum(chg_list) / len(chg_list), 2) if len(chg_list) == 2 else None
     reversal_confirmed = pair_avg_chg is not None and pair_avg_chg >= REVERSAL_MIN_AVG_CHG_PCT
 
-    # AR4.6 30m K线实时确认（盘中真实行情拉取腾讯 30m；单测注入 index_chg_fetcher 或盘后则用日线 >= +0.80% 兜底）
+    # AR4.7 30m K线实时确认（盘中真实行情拉取腾讯 30m；单测注入 index_chg_fetcher 或盘后则用日线 >= +0.80% 兜底）
     m30_info: dict[str, Any] = {"available": False, "triggered_30m": False, "trigger_30m_hm": None, "trigger_30m_avg_pct": None}
     if in_panic_zone:
         if in_live_market and index_chg_fetcher is None:
@@ -463,7 +463,7 @@ def evaluate_panic_rebound_signal(
         status = "STANDBY_OFF"
         status_label = "未进冰点（休眠）"
         tone = "zinc"
-        headline = f"当前全市场宽度 {breadth_pct if breadth_pct is not None else '—'}% > 18%，AR4.6 冰点 30m 真龙雷达静默待机。"
+        headline = f"当前全市场宽度 {breadth_pct if breadth_pct is not None else '—'}% > 18%，AR4.7 冰点 30m 真龙雷达静默待机。"
     elif in_panic_zone and not any_triggered:
         status = "ARMED_WAITING_REVERSAL"
         status_label = "冰点已武装 · 待 30m 阳线确认"
@@ -479,7 +479,7 @@ def evaluate_panic_rebound_signal(
         )
     else:
         status = "TRIGGERED_BUY_ETF"
-        status_label = "⚡ AR4.6 冰点 30m 触发 · 半仓 AB 真龙"
+        status_label = "⚡ AR4.7 冰点 30m 触发 · 半仓 AB 真龙"
         tone = "emerald"
         src_note = (
             f"（30m@{m30_info['trigger_30m_hm']} 均涨 {m30_info['trigger_30m_avg_pct']:+.2f}%）"
@@ -487,7 +487,7 @@ def evaluate_panic_rebound_signal(
             else ("（盘中实时确认）" if used_live_intraday else "（收盘确认）")
         )
         headline = (
-            f"AR4.6 冰点 30m 右侧触发{src_note}！宽度 {breadth_pct:.2f}% ≤ 18%，双指均涨 {pair_avg_chg:+.2f}%；"
+            f"AR4.7 冰点 30m 右侧触发{src_note}！宽度 {breadth_pct:.2f}% ≤ 18%，双指均涨 {pair_avg_chg:+.2f}%；"
             f"执行半仓 50% 切入 10 万可执行 AB_BLEND Top4 抗跌真龙（pooled_flex 1.25x 弹性分槽+自适应单手门槛≤1.8万，逐票 -6% 硬止损 / +5%后-3.5%追踪 / ≤5日）+ 50% 非A股避险 ETF（严禁次日高开≥+2%追买）。"
         )
 
@@ -516,7 +516,7 @@ def evaluate_panic_rebound_signal(
     return {
         "schema": "ar2_panic_rebound_signal/1",
         "strategy_id": "AR4.6_Panic_30m_AB",
-        "strategy_version": "AR4.6",
+        "strategy_version": "AR4.7",
         "panic_leg_mode": "AR4.6_PANIC_30M_AB",
         "as_of": datetime.now(BJ_TZ).isoformat(timespec="seconds"),
         "status": status,

@@ -651,14 +651,38 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
     etf_all_n = len(etf_all_names)
     nt_etf_n = len(nt_etf_names)
 
+    # AR4.7 CleanDual 盘后评分快照可用性矩阵与周度特征巡检摘要（纯文件秒读，零 ML 依赖）
+    ar47_score_map: dict[str, int] = {}
+    _ar47_score_note = "AR4.7 盘后 CleanDual 6模型全市场打分快照（工作日 17:40 自动落盘，≥1000只达标，缺失自动 Fail-Closed 降级 AR4.6）"
+    try:
+        from services.mining.ar47_cleandual_service import ar47_scores_dir, get_ar47_ops_health_snapshot
+
+        _sdir = ar47_scores_dir()
+        for _d in dates:
+            _p = _sdir / f"{_d}.json"
+            if _p.is_file() and _p.stat().st_size > 1024:
+                ar47_score_map[_d] = 1
+        _ops_h = get_ar47_ops_health_snapshot()
+        _mv = _ops_h.get("model_version") or "—"
+        _cov = _ops_h.get("feature_min_cov_pct")
+        _wh = _ops_h.get("weekly_audit_healthy")
+        _w_txt = "周巡检健康" if _wh is True else ("周巡检告警" if _wh is False else "待周巡检")
+        _cov_txt = f"{_cov}%" if _cov is not None else "—"
+        _ar47_score_note = (
+            f"AR4.7 盘后 CleanDual 评分快照（模型 {_mv} · 覆盖 {_ops_h.get('liq200_count') or '—'}只 · "
+            f"最低特征覆盖 {_cov_txt} · {_w_txt}；缺失自动降级 AR4.6）"
+        )
+    except Exception:
+        pass
+
     datasets = [
         # ── 组 1：G3 实战策略数据（宽基 / 红利 / 国债 / 黄金 / 跨境 / 国家队份额 / 宏观 / 南向） ──
         {
             "id": "etf_core_daily",
             "group": "g3_strategy",
-            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向）",
+            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.7）",
             "label": f"实战核心跨资产 ETF ({etf_core_n}只)",
-            "note": "AR4.6 核心白名单：A股宽基(5) + 红利(2) + 黄金(1) + 美股/港科(4) + 10Y/30Y国债(2)，要求 100% 完整",
+            "note": "AR4.7 核心白名单：A股宽基(5) + 红利(2) + 黄金(1) + 美股/港科(4) + 10Y/30Y国债(2)，要求 100% 完整",
             "cells": _build_cells(
                 {d: len(s) for d, s in etf_core_sets.items()},
                 lambda _: etf_core_n,
@@ -711,11 +735,24 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
         {
             "id": "ar4_southbound_daily",
             "group": "g3_strategy",
-            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向）",
+            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.7）",
             "label": "港股通南向资金净买",
             "note": "stock.ar4_southbound_daily（20日南向净买港科滤网开关）每日 1 条",
             "cells": _build_cells(
                 sb_map,
+                lambda _: 1,
+                ok_threshold=1.0,
+                pending_today_until_ready=after_g3_feed,
+            ),
+        },
+        {
+            "id": "ar47_cleandual_scores",
+            "group": "g3_strategy",
+            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.7）",
+            "label": "AR4.7 CleanDual 盘后评分",
+            "note": _ar47_score_note,
+            "cells": _build_cells(
+                ar47_score_map,
                 lambda _: 1,
                 ok_threshold=1.0,
                 pending_today_until_ready=after_g3_feed,

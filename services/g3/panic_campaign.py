@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
-"""AR4.6 极端冰点 30m 战役跨日持久化与熊市 B 档退出引擎。
+"""AR4.7 极端冰点 30m 战役跨日持久化与熊市 B 档退出引擎。
 
-核心纪律（严格对齐 AR4.6 实证规则与实盘 SOP）：
+核心纪律（严格对齐 AR4.7 实证规则与实盘 SOP）：
 1. 冰点 30m 突破触发建仓后，进入 `T0 ~ T0+5` 活跃战役持有期与 `i+6` 冷却锁：
    - T+1 起合规模板真龙属于「策略预期内 · 冰点 B 档持有」，绝不因次日无新 30m 信号而误判为「预期外待清退」；
    - 冷却锁期内不续期、不加仓、不补买换股；提前离场的资金回流现金或避险 ETF（十年国债 511260 / 红利低波 512890）。
@@ -91,7 +91,7 @@ def add_trading_days(start_str: str, n: int) -> str:
 
 
 def load_active_panic_campaign(*, base_dir: Optional[Path] = None) -> Optional[dict[str, Any]]:
-    """读取当前持久化的 AR4.6 冰点战役档案；不存在或损坏返回 None。"""
+    """读取当前持久化的 AR4.7 冰点战役档案；不存在或损坏返回 None。"""
     fp = _campaign_path(base_dir)
     if not fp.is_file():
         return None
@@ -107,7 +107,7 @@ def save_active_panic_campaign(
     *,
     base_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
-    """原子落盘 AR4.6 冰点战役档案。"""
+    """原子落盘 AR4.7 冰点战役档案。"""
     out = dict(doc)
     _atomic_write_json(_campaign_path(base_dir), out)
     return out

@@ -395,7 +395,7 @@ def compile_ar3_rebalance_plan(
     stock_radar = radar.get("stock_radar") or {}
     regime = str(radar.get("regime") or market_gate.get("regime") or "defensive")
     is_offensive = bool(radar.get("is_offensive"))
-    # 检测副号纯 ETF 镜像策略（如 acct2 方案 A：AR4.6_ETF_ONLY_MIRROR，硬锁零个股、100% 跟随 AR4.6 ETF 池）
+    # 检测副号纯 ETF 镜像策略（如 acct2 方案 A：AR4.7_ETF_ONLY_MIRROR，硬锁零个股、100% 跟随 AR4.7 ETF 池）
     is_etf_only_mirror = False
     if acct["account_id"] == "acct2":
         is_etf_only_mirror = True
@@ -404,7 +404,7 @@ def compile_ar3_rebalance_plan(
             if p2.is_file():
                 p2_doc = json.loads(p2.read_text(encoding="utf-8-sig"))
                 if isinstance(p2_doc, dict) and p2_doc.get("strategy_mode"):
-                    is_etf_only_mirror = str(p2_doc.get("strategy_mode")) == "AR4.6_ETF_ONLY_MIRROR"
+                    is_etf_only_mirror = str(p2_doc.get("strategy_mode")) == "AR4.7_ETF_ONLY_MIRROR"
         except Exception:
             pass
     is_panic_ab_active = bool(stock_radar.get("is_panic_ab_active")) and not is_offensive and not is_etf_only_mirror
@@ -499,11 +499,11 @@ def compile_ar3_rebalance_plan(
     panic_exit_map: dict[str, dict[str, Any]] = dict(panic_campaign.get("exit_signals") or {})
     panic_in_cooldown = bool(panic_campaign.get("in_cooldown"))
 
-    # 1. 构建 AR4.6 物理单账户目标权重表（总和硬锁死 <= 100.0%）
+    # 1. 构建 AR4.7 物理单账户目标权重表（总和硬锁死 <= 100.0%）
     target_map: dict[str, dict[str, Any]] = {}
     stock_used_pct = 0.0
 
-    # 1A. 若存在未结束的 AR4.6 冰点战役（T0~T0+5）且未触发 B 档退出，合规冰点真龙归入策略预期内保留槽位
+    # 1A. 若存在未结束的 AR4.7 冰点战役（T0~T0+5）且未触发 B 档退出，合规冰点真龙归入策略预期内保留槽位
     if panic_campaign.get("active") and not is_offensive and total_assets > 0:
         for c6 in panic_campaign.get("compliant_hold_codes") or []:
             h = holdings_by_code.get(c6)
@@ -524,7 +524,7 @@ def compile_ar3_rebalance_plan(
                 "trail_arm_price": p_info.get("trail_arm_price"),
                 "trail_stop_price": p_info.get("trail_stop_price"),
                 "reason": (
-                    f"AR4.6 冰点真龙 B 档持有（T+{p_info['held_days']}/{p_info['max_hold_days']} · "
+                    f"AR4.7 冰点真龙 B 档持有（T+{p_info['held_days']}/{p_info['max_hold_days']} · "
                     f"硬止损 ¥{p_info['stop_loss_price']} · 追踪激活 ¥{p_info['trail_arm_price']} · 最晚 {p_info['exit_deadline_date']}）"
                 ),
                 "source_label": f"冰点战役 T+{p_info['held_days']}/{p_info['max_hold_days']}",
@@ -564,7 +564,7 @@ def compile_ar3_rebalance_plan(
                     "ref_price": float(cand["close"]),
                     "stop_loss_price": round(float(cand["close"]) * stop_mult, 2),
                     "reason": (
-                        f"AR4.6 冰点真龙持仓保留（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
+                        f"AR4.7 冰点真龙持仓保留（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
                         if is_panic_ab_active
                         else f"已在持仓且仍在 {cand['source_label']} 池内（防换手保留槽位）"
                     ),
@@ -600,7 +600,7 @@ def compile_ar3_rebalance_plan(
             )
 
         if is_panic_ab_active and total_assets > 0:
-            # AR4.6 冰点 30m 固化执行层：4 槽池化弹性整手分配（pooled_flex 1.25x + 自适应单手门槛 ≤1.8万，名义总仓严守 50%）
+            # AR4.7 冰点 30m 固化执行层：4 槽池化弹性整手分配（pooled_flex 1.25x + 自适应单手门槛 ≤1.8万，名义总仓严守 50%）
             # 按买单 0.2% 溢价限价测算整手，确保后续下限价单不因 +0.2% 缓冲掉手；同时二次校验 AI 排雷严格版硬门禁
             flex_cands = []
             for cand in stock_radar.get("exec_queue") or []:
@@ -637,7 +637,7 @@ def compile_ar3_rebalance_plan(
                     "ref_price": cl_c,
                     "stop_loss_price": round(cl_c * stop_mult, 2),
                     "reason": (
-                        f"AR4.6 冰点 30m 真龙第 {slots_taken + 1} 槽（pooled_flex 1.25x弹性 · 约{row['suggested_shares']}股 · "
+                        f"AR4.7 冰点 30m 真龙第 {slots_taken + 1} 槽（pooled_flex 1.25x弹性 · 约{row['suggested_shares']}股 · "
                         f"逐票-6%止损/+5%后-3.5%追踪/≤5日 · 净利+{cand.get('net_profit_yoy_pct')}%）"
                     ),
                     "source_label": cand["source_label"],
@@ -675,7 +675,7 @@ def compile_ar3_rebalance_plan(
                     "ref_price": cl_c,
                     "stop_loss_price": round(cl_c * stop_mult, 2) if is_panic_ab_active else float(cand["stop_loss_price"]),
                     "reason": (
-                        f"AR4.6 冰点 30m 真龙第 {slots_taken + 1} 槽（10万可执行 · 逐票-6%止损/+5%后-3.5%追踪/≤5日 · 净利+{cand.get('net_profit_yoy_pct')}%）"
+                        f"AR4.7 冰点 30m 真龙第 {slots_taken + 1} 槽（10万可执行 · 逐票-6%止损/+5%后-3.5%追踪/≤5日 · 净利+{cand.get('net_profit_yoy_pct')}%）"
                         if is_panic_ab_active
                         else f"{cand['source_label']} 优先第 {slots_taken + 1} 槽（公告 {cand.get('notice_date')} · 净利+{cand.get('net_profit_yoy_pct')}%）"
                     ),
@@ -750,9 +750,9 @@ def compile_ar3_rebalance_plan(
             "ma10": float(item["ma10"]) if item.get("ma10") else None,
             "stop_loss_price": stop_px,
             "reason": (
-                "AR4.6 冰点战役期间冻结防守 ETF 现有底仓（防短期比例缩放无意义换手）"
+                "AR4.7 冰点战役期间冻结防守 ETF 现有底仓（防短期比例缩放无意义换手）"
                 if c6 in frozen_etf_weights
-                else str(item.get("reason") or "AR4.6 跨资产 ETF 轮动目标")
+                else str(item.get("reason") or "AR4.7 跨资产 ETF 轮动目标")
             ),
             "source_label": str(item.get("asset_class_label") or "跨资产ETF"),
             "notice_date": None,
@@ -872,7 +872,7 @@ def compile_ar3_rebalance_plan(
         if p_exit is not None:
             why_parts.append(str(p_exit.get("exit_reason") or "触及冰点 B 档退出条件"))
         elif tgt is None:
-            why_parts.append("非 AR4.6 当前目标标的")
+            why_parts.append("非 AR4.7 当前目标标的")
         else:
             why_parts.append(f"超配（现 {round(cur_mv / total_assets * 100, 1)}% > 目标 {tgt['target_weight_pct']}%）")
         if h["profit_pct"] is not None and h["profit_pct"] <= -10.0:
@@ -1139,7 +1139,7 @@ def compile_ar3_rebalance_plan(
                 else:
                     ai_label = "⚡ 10m 触发 · 清退卖出" if live_sell else "预期外 · 建议清退"
                 ai_tone = "red"
-                ai_detail = str(so.get("reason") or "非 AR4.6 当前目标标的")
+                ai_detail = str(so.get("reason") or "非 AR4.7 当前目标标的")
             else:
                 ai_label = "零头仓 · 观察"
                 ai_tone = "zinc"
@@ -1299,7 +1299,7 @@ def compile_ar3_rebalance_plan(
             else:
                 ai_label = "⚡ 10m 触发 · 可立即买入" if live_buy else "现金充足 · 可买入"
                 ai_tone = "emerald"
-            ai_detail = str(tgt.get("reason") or "AR4.6 目标配置建仓")
+            ai_detail = str(tgt.get("reason") or "AR4.7 目标配置建仓")
         else:
             ai_label = "待卖出回款后买入"
             ai_tone = "zinc"
@@ -1634,7 +1634,7 @@ def format_ar3_plan_wechat_markdown(plan: Mapping[str, Any]) -> str:
     me = plan.get("money_effect_20d") or {}
 
     lines = [
-        f"⚡ **AR4.6 今日最终买卖单 ({plan.get('date')})**",
+        f"⚡ **AR4.7 今日最终买卖单 ({plan.get('date')})**",
         f"• 主力账号：{acct.get('label')}（总资产 ¥{acct.get('total_assets', 0):,.0f}｜可用 ¥{acct.get('available_cash', 0):,.0f}｜现仓位 {acct.get('position_pct', 0)}%）",
         f"• 大盘五态：**{plan.get('regime_label')}**｜个股模式：`{cfg.get('active_stock_mode')}`｜ETF底座：`{cfg.get('etf_core_mode')}`",
         "",

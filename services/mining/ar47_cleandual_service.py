@@ -22,7 +22,7 @@ import time
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 import pandas as pd
@@ -1056,3 +1056,104 @@ def run_ar47_weekly_feature_drift_audit(
             scores_dir=sdir,
         )
     return {"ok": True, **report}
+
+
+def record_ar47_vs_ar46_shadow_snapshot(
+    *,
+    trade_date: str,
+    active_leg_scorer: str,
+    ar47_top: Sequence[Mapping[str, Any]],
+    ar46_top: Sequence[Mapping[str, Any]],
+    model_version: Optional[str] = None,
+    scores_dir: Optional[Path] = None,
+) -> dict[str, Any]:
+    """幂等落盘每日 AR4.7 vs AR4.6 Top 候选影子对照，供复盘持续追踪在线超额与漂移。"""
+    sdir = ar47_scores_dir(scores_dir)
+    sh_dir = sdir / "shadow_compare"
+    sh_dir.mkdir(parents=True, exist_ok=True)
+    dt = str(trade_date or "").strip()
+    if not dt:
+        return {}
+
+    def _pack(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        for r in list(rows)[:6]:
+            c6 = str(r.get("code") or "").split(".")[0].zfill(6)
+            out.append({
+                "code": c6,
+                "name": str(r.get("name") or c6),
+                "score": round(float(r.get("score") or 0.0), 2),
+                "cleandual_pct": (
+                    round(float(r["ar47_cleandual_pct"]), 1)
+                    if r.get("ar47_cleandual_pct") is not None
+                    else None
+                ),
+            })
+        return out
+
+    p47 = _pack(ar47_top)
+    p46 = _pack(ar46_top)
+    c47_4 = [x["code"] for x in p47[:4]]
+    c46_4 = [x["code"] for x in p46[:4]]
+    overlap = [c for c in c47_4 if c in set(c46_4)]
+    added = [c for c in c47_4 if c not in set(c46_4)]
+    dropped = [c for c in c46_4 if c not in set(c47_4)]
+
+    doc = {
+        "trade_date": dt,
+        "recorded_at_bj": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
+        "active_leg_scorer": str(active_leg_scorer),
+        "model_version": model_version,
+        "top4_overlap_count": len(overlap),
+        "top4_overlap_codes": overlap,
+        "ar47_promoted_codes": added,
+        "ar46_replaced_codes": dropped,
+        "ar47_top": p47,
+        "ar46_top": p46,
+    }
+    try:
+        _atomic_write_json(sh_dir / f"{dt}.json", doc)
+        _atomic_write_json(sh_dir / "latest.json", doc)
+    except Exception:
+        pass
+    return doc
+
+
+def get_ar47_ops_health_snapshot(
+    *,
+    expected_trade_date: Optional[str] = None,
+    scores_dir: Optional[Path] = None,
+) -> dict[str, Any]:
+    """零 ML 依赖：汇总 AR4.7 打分快照、周度特征巡检与每日影子对照健康度，供雷达与运维看板透传。"""
+    sdir = ar47_scores_dir(scores_dir)
+    snap = load_ar47_daily_scores(expected_trade_date=expected_trade_date, scores_dir=sdir)
+    weekly: dict[str, Any] = {}
+    wp = sdir / "weekly_drift_audit_latest.json"
+    if wp.is_file():
+        try:
+            weekly = json.loads(wp.read_text(encoding="utf-8"))
+        except Exception:
+            weekly = {}
+    shadow: dict[str, Any] = {}
+    sp = sdir / "shadow_compare" / "latest.json"
+    if sp.is_file():
+        try:
+            shadow = json.loads(sp.read_text(encoding="utf-8"))
+        except Exception:
+            shadow = {}
+    return {
+        "snapshot_available": bool(snap.get("available")),
+        "snapshot_trade_date": snap.get("trade_date") or snap.get("score_date"),
+        "model_version": snap.get("model_version"),
+        "liq200_count": snap.get("liq200_count"),
+        "feature_min_cov_pct": snap.get("feature_min_cov_pct"),
+        "generated_at_bj": snap.get("generated_at_bj"),
+        "snapshot_reason": snap.get("reason"),
+        "weekly_audit_healthy": weekly.get("healthy"),
+        "weekly_audited_at_bj": weekly.get("audited_at_bj"),
+        "weekly_low_cov_count": len(weekly.get("low_coverage_features") or []) if weekly else None,
+        "shadow_compare_date": shadow.get("trade_date"),
+        "shadow_top4_overlap": shadow.get("top4_overlap_count"),
+        "shadow_promoted": shadow.get("ar47_promoted_codes") or [],
+        "shadow_replaced": shadow.get("ar46_replaced_codes") or [],
+    }

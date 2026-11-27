@@ -334,12 +334,15 @@ class AR3ConfigUpdateRequest(BaseModel):
     stock_budget_cap_pct: int | None = Field(default=None, ge=20, le=65)
     enable_macro_dynamic_cap: bool | None = None
     max_slots: int | None = Field(default=None, ge=2, le=6)
+    enable_cleandual_offensive: bool | None = None
+    cleandual_alpha: float | None = Field(default=None, ge=0.0, le=1.2)
+    enable_panic_whitebox: bool | None = None
     note: str | None = None
 
 
 @router.post("/ar3/config")
 def post_ar3_dual_core_config(req: AR3ConfigUpdateRequest) -> dict[str, Any]:
-    """Scoped-write：随行情赚钱效应一键热切换 AR3 v3.0 个股主引擎、ETF 核心与 AR4 国家队动态股仓开关。"""
+    """Scoped-write：随行情赚钱效应一键热切换 AR4.7 个股主引擎、ETF 核心、国家队动态股仓与 CleanDual/冰点白盒热回滚开关。"""
     try:
         cfg = save_ar3_config(
             active_stock_mode=req.active_stock_mode,
@@ -347,6 +350,9 @@ def post_ar3_dual_core_config(req: AR3ConfigUpdateRequest) -> dict[str, Any]:
             stock_budget_cap_pct=req.stock_budget_cap_pct,
             enable_macro_dynamic_cap=req.enable_macro_dynamic_cap,
             max_slots=req.max_slots,
+            enable_cleandual_offensive=req.enable_cleandual_offensive,
+            cleandual_alpha=req.cleandual_alpha,
+            enable_panic_whitebox=req.enable_panic_whitebox,
             note=req.note,
         )
     except ValueError as exc:

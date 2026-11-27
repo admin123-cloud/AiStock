@@ -28,7 +28,7 @@ DEFAULT_MAX_DEVIATION_PCT = 0.5
 DEFAULT_MAX_ORDER_AMOUNT = 25000.0
 NO_NEW_POS_AFTER = dtime(14, 48, 0)
 
-# AR4.6 跨资产全天候 15 只核心 ETF 白名单（防守期允许切换至红利/黄金/豆粕商品/国债/跨境/冰点反抽 ETF，但严禁买个股）
+# AR4.7 跨资产全天候 15 只核心 ETF 白名单（防守期允许切换至红利/黄金/豆粕商品/国债/跨境/冰点反抽 ETF，但严禁买个股）
 AR3_CROSS_ASSET_ETF_WHITELIST = frozenset({
     "510300", "510500", "512100", "159915", "588000",
     "512890", "510880", "518880", "159985",
@@ -125,7 +125,7 @@ def evaluate_and_build_prefill_draft(
         else "参数无效：需为 BUY/SELL、价格 > 0 且股数为 100 整数倍",
     )
 
-    # 2. 大盘总闸门联动（防守期严禁个股 base_rebalance 买入；AR4.6 跨资产 ETF 白名单与冰点 30m 触发半仓放行）
+    # 2. 大盘总闸门联动（防守期严禁个股 base_rebalance 买入；AR4.7 跨资产 ETF 白名单与冰点 30m 触发半仓放行）
     if isinstance(market_gate, Mapping):
         allow_new = bool(market_gate.get("allow_new_mainwave", True))
         is_panic_ab = bool(market_gate.get("is_panic_ab_active", False))
@@ -135,13 +135,13 @@ def evaluate_and_build_prefill_draft(
                 _add(
                     "market_regime_gate",
                     True,
-                    f"AR4.6 跨资产避险/轮动 ETF 白名单放行（当前：{regime_label}，仅个股禁开新仓）",
+                    f"AR4.7 跨资产避险/轮动 ETF 白名单放行（当前：{regime_label}，仅个股禁开新仓）",
                 )
             elif is_panic_ab:
                 _add(
                     "market_regime_gate",
                     True,
-                    f"AR4.6 极端冰点 30m 信号激活，放行 50% 半仓个股买入（当前：{regime_label}）",
+                    f"AR4.7 极端冰点 30m 信号激活，放行 50% 半仓个股买入（当前：{regime_label}）",
                 )
             else:
                 _add(

@@ -78,7 +78,7 @@ def _http_json(path: str, *, method: str = "GET", body: dict | None = None, time
 
 
 def run_premarket(push: bool) -> int:
-    _log("=== 启动盘前 AR4.6 终极战报 & 精确买卖单作业 (09:10) ===")
+    _log("=== 启动盘前 AR4.7 终极战报 & 精确买卖单作业 (09:10) ===")
     brief = _http_json("/api/g3/premarket-brief/generate", method="POST", body={}, timeout=60)
     stance = brief.get("market_stance") or {}
     ar3s = brief.get("ar3_summary") or {}
@@ -89,12 +89,12 @@ def run_premarket(push: bool) -> int:
     if push:
         # 已合并为唯一权威 AR3 v3.0 盘前终极战报（含精确股数买卖单），不再连发两份旧版简报造成打架
         res = _http_json("/api/g3/premarket-brief/push-wechat", method="POST", body={}, timeout=30)
-        _log(f"AR4.6 盘前终极战报微信推送完成: ok={res.get('ok')} channel={res.get('channel')} detail={res.get('detail')}")
+        _log(f"AR4.7 盘前终极战报微信推送完成: ok={res.get('ok')} channel={res.get('channel')} detail={res.get('detail')}")
     return 0
 
 
 def run_postclose() -> int:
-    _log("=== 启动盘后盈利闭环作业 (17:45 · 含 AR4.6 数据喂料与 Shadow 对账) ===")
+    _log("=== 启动盘后盈利闭环作业 (17:45 · 含 AR4.7 数据喂料与 Shadow 对账) ===")
     # 1. 自动同步 AR3 独立表：每日刷新 15 只核心跨资产 ETF（及全量扩展池），每周五同步增量财报/业绩预告/除权分红
     try:
         is_fri = datetime.now(BJ_TZ).weekday() == 4
@@ -219,7 +219,7 @@ def run_postclose() -> int:
         need_refresh = (saved_date != latest_dt) or bool(missing_stocks)
         if need_refresh and target_stocks:
             prompt = (
-                f"请执行 {latest_dt} 盘后 AR4.6 深度 AI 排雷并回写 POST /api/g3/ai-screening/ingest："
+                f"请执行 {latest_dt} 盘后 AR4.7 深度 AI 排雷并回写 POST /api/g3/ai-screening/ingest："
                 f"读取 {EXPORT_PATH}，重点覆盖实盘持仓与全部 F2A/F3A 候选股共 {len(target_stocks)} 只"
                 f"（当前档案日期={saved_date or '无'}，新增未评估 {len(missing_stocks)} 只：{', '.join(missing_stocks[:10])}）。"
                 f"严格核查近期公告、减持、摘帽/ST 历史、监管处罚、业绩真伪与质押风险，产出 green/yellow/red + catalyst_score(1-5) 并落盘。"

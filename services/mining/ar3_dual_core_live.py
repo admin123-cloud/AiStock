@@ -46,7 +46,7 @@ STOCK_MODE_META: dict[str, dict[str, Any]] = {
         "desc": "AR4.7 冠军主力：进攻期叠加 Purged 正交双引擎 CleanDual(base60_mse+v2_ranker, a=0.60) 重排 F3A+F2A 真龙；冰点<=18%经30m确认采用透明双因子白盒(PIT_ROE+负5日量价相关)半仓切入10万可执行Top4；5年100%零泄露盲测 +507.3% · 7年 +557.6% · 2026熊市OOS +28.8%",
     },
     "auto_lag_me20": {
-        "label": "AR4.6-L4 赚钱效应自动热切（低回撤版）",
+        "label": "AR4.7-L4 赚钱效应自动热切（低回撤版）",
         "short_label": "L4 赚钱效应自动切（回撤14.4%）",
         "desc": "严格按近20日已闭合5日实现赚钱效应差（±1.5%）自动切换 F2A/F3A/AB，大幅压低回撤并拉升卡玛比率",
     },
@@ -64,9 +64,9 @@ STOCK_MODE_META: dict[str, dict[str, Any]] = {
 
 ETF_MODE_META: dict[str, dict[str, Any]] = {
     "regime_focus": {
-        "label": "AR4.6 风险调整Top2逆波 + 南向港科滤网 + 冰点50%避险",
-        "short_label": "AR4.6 风险调整Top2逆波",
-        "desc": "进攻期配 A 股强势宽基 Top2；非进攻常规期 100% 配非 A 股风险调整 Top2 逆波 ETF（南向港科滤网）；极端冰点 30m 确认时配 50% 避险 ETF 护航 50% AB 真龙",
+        "label": "AR4.7 风险调整Top2逆波 + 南向港科滤网 + 冰点50%避险",
+        "short_label": "AR4.7 风险调整Top2逆波",
+        "desc": "进攻期配 A 股强势宽基 Top2；非进攻常规期 100% 配非 A 股风险调整 Top2 逆波 ETF（南向港科滤网）；极端冰点 30m 确认时配 50% 避险 ETF 护航 50% 透明白盒 AB 真龙",
     },
     "risk_adj_mom": {
         "label": "#02 全市场5大类跨资产分散 Top2",
@@ -355,34 +355,34 @@ def _build_etf_radar(
         return [iv / total_iv for iv in ivs]
 
     if is_panic_ab:
-        # AR4.6 核心升级：极端冰点 30m 确认 -> 50% 10万可执行 AB_BLEND 真龙（个股腿）+ 50% 非A股逆波避险 ETF（本 ETF 腿）
+        # AR4.7 核心升级：极端冰点 30m 确认 -> 50% 透明双因子白盒 AB_BLEND 真龙（个股腿）+ 50% 非A股逆波避险 ETF（本 ETF 腿）
         def_top = _pick(non_cn, "ar45_score", 2, False)
         if def_top:
             ws = _inv_vol_weights(def_top)
             for item, w in zip(def_top, ws):
-                norm_targets.append((item["ts_code"], w, "AR4.6 冰点期 50% 非A股避险底仓（护航 50% AB_BLEND 真龙）"))
+                norm_targets.append((item["ts_code"], w, "AR4.7 冰点期 50% 非A股避险底仓（护航 50% 透明白盒真龙）"))
             names_txt = " + ".join(f"{x['name']} {w*50:.0f}%" for x, w in zip(def_top, ws))
             decision_headline = (
-                f"⚡ AR4.6 极端冰点 30m 确认触发：半仓 50% 切入 10 万可执行 AB_BLEND Top4 抗跌真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
+                f"⚡ AR4.7 极端冰点 30m 确认触发：半仓 50% 切入透明双因子白盒 Top4 抗跌真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
                 f" + 50% 非 A 股避险底仓「{names_txt}」（严禁 T+1 高开≥+2% 追买）。"
             )
         else:
             _apply_f3_fallback(
-                "⚡ AR4.6 极端冰点期（半仓个股+半仓避险）全部非A股资产未达标",
-                "AR4.6 冰点期 50% 十年国债避险底仓",
-                "⚡ AR4.6 极端冰点 30m 确认触发：半仓 50% 切入 10 万可执行 AB_BLEND Top4 抗跌真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
+                "⚡ AR4.7 极端冰点期（半仓个股+半仓避险）全部非A股资产未达标",
+                "AR4.7 冰点期 50% 十年国债避险底仓",
+                "⚡ AR4.7 极端冰点 30m 确认触发：半仓 50% 切入透明双因子白盒 Top4 抗跌真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
                 " + 50% 十年国债ETF 避险底仓（严禁 T+1 高开≥+2% 追买）。",
             )
     elif etf_core_mode == "regime_focus":
-        # AR4.6 实证冠军：进攻期配 A股宽基 Top2；非进攻期配非A股风险调整动量 Top2 逆波动加权 + 南向港科滤网
+        # AR4.7 实证冠军：进攻期配 A股宽基 Top2；非进攻期配非A股风险调整动量 Top2 逆波动加权 + 南向港科滤网
         if is_offensive:
             cn_top = _pick(cn_broad, "ret_20d_pct", 2, False)
             if cn_top:
                 w_each = 1.0 / len(cn_top)
                 for item in cn_top:
-                    norm_targets.append((item["ts_code"], w_each, "AR4.6 进攻期 · A股宽基20日动量 Top2"))
+                    norm_targets.append((item["ts_code"], w_each, "AR4.7 进攻期 · A股宽基20日动量 Top2"))
                 decision_headline = (
-                    f"当前处于 A 股进攻期：个股预算 {stock_budget_cap_pct}%（日收盘-10%宽追踪死拿，未满槽闲置现金归入 ETF），"
+                    f"当前处于 A 股进攻期：个股预算 {stock_budget_cap_pct}%（CleanDual 进攻选股 + 日收盘-10%宽追踪死拿，未满槽闲置现金归入 ETF），"
                     f"ETF 底仓配置 A 股最强宽基 Top{len(cn_top)}。"
                 )
             else:
@@ -407,14 +407,14 @@ def _build_etf_radar(
                     norm_targets.append((
                         item["ts_code"],
                         w,
-                        f"AR4.6 非进攻期 · 风险调整Top{len(def_top)}逆波配权(20d波动{item['vol_20d_pct']}%{sb_note})",
+                        f"AR4.7 非进攻期 · 风险调整Top{len(def_top)}逆波配权(20d波动{item['vol_20d_pct']}%{sb_note})",
                     ))
                 names_txt = " + ".join(f"{x['name']} {w*100:.0f}%" for x, w in zip(def_top, ws))
                 sb_hint = "（南向20日净流出，已自动拦截港科ETF）" if sb_net_20d_yi < 0 else (
                     f"（南向20日净买 +{sb_net_20d_yi:.0f}亿，港科享+25%顺风加权）" if sb_net_20d_yi >= 600 else ""
                 )
                 decision_headline = (
-                    f"AR4.6 非进攻期（{regime}）：18%~52% 半山腰个股硬锁 0%，"
+                    f"AR4.7 非进攻期（{regime}）：18%~52% 半山腰个股硬锁 0%，"
                     f"100% 切入非 A 股风险调整 Top{len(def_top)} 逆波组合「{names_txt}」{sb_hint}。"
                 )
             else:
@@ -826,14 +826,37 @@ def _scan_f2a_f3a_and_money_effect(
     # AR4.7 双腿分治重排（绝不改动 F2A/F3A 海选门槛与 AI 排雷门禁）：
     # 1) 极端冰点 30m 腿：纯透明双因子白盒（pit_roe*0.30 + (-corr_pv_5d)*0.25）
     # 2) 常规进攻/观察腿：毫秒读取预计算 CleanDual 快照，强校日期与 SHA256，Fail-Closed 自动降级 AR4.6
+    # 保存重排前 AR4.6 基线 Top 候选（供每日 AR4.7 vs AR4.6 影子对照落盘）
+    ar46_baseline_top = [
+        {"code": str(r.code), "name": str(r.name), "score": float(r.score)}
+        for r in pd.concat([f3a_df.head(6), f2a_df.head(6)], ignore_index=True)
+        .drop_duplicates(subset=["code"])
+        .sort_values("score", ascending=False)
+        .head(6)
+        .itertuples(index=False)
+    ] if (not f2a_df.empty or not f3a_df.empty) else []
+
+    from services.mining.ar47_cleandual_service import (
+        apply_cleandual_offensive_rerank,
+        get_ar47_ops_health_snapshot,
+        load_ar47_daily_scores,
+        record_ar47_vs_ar46_shadow_snapshot,
+    )
+
+    ops_health = get_ar47_ops_health_snapshot(expected_trade_date=latest_dt)
+
     ar47_meta: dict[str, Any] = {
         "strategy_version": "AR4.7",
         "active_leg_scorer": "ar46_baseline",
         "cleandual_active": False,
         "panic_whitebox_active": False,
         "fallback_to_ar46": False,
-        "model_version": None,
-        "score_trade_date": None,
+        "model_version": ops_health.get("model_version"),
+        "score_trade_date": ops_health.get("snapshot_trade_date"),
+        "liq200_count": ops_health.get("liq200_count"),
+        "feature_min_cov_pct": ops_health.get("feature_min_cov_pct"),
+        "weekly_audit_healthy": ops_health.get("weekly_audit_healthy"),
+        "cleandual_snapshot_health": ops_health,
         "alpha": round(float(cleandual_alpha), 2),
         "reason": "",
     }
@@ -848,11 +871,6 @@ def _scan_f2a_f3a_and_money_effect(
             "reason": "AR4.7 冰点 30m 透明白盒生效（pit_roe*0.30 + (-corr_pv_5d)*0.25）",
         })
     elif enable_cleandual_offensive and float(cleandual_alpha) > 0.0:
-        from services.mining.ar47_cleandual_service import (
-            apply_cleandual_offensive_rerank,
-            load_ar47_daily_scores,
-        )
-
         snap = load_ar47_daily_scores(expected_trade_date=latest_dt)
         if snap.get("available"):
             smap = snap["scores_by_code"]
@@ -864,6 +882,7 @@ def _scan_f2a_f3a_and_money_effect(
                 "model_version": snap.get("model_version"),
                 "score_trade_date": snap.get("trade_date"),
                 "liq200_count": snap.get("liq200_count"),
+                "feature_min_cov_pct": snap.get("feature_min_cov_pct"),
                 "reason": f"AR4.7 CleanDual 正交双引擎生效（model={snap.get('model_version')}, a={cleandual_alpha:.2f}）",
             })
         else:
@@ -880,6 +899,36 @@ def _scan_f2a_f3a_and_money_effect(
             "active_leg_scorer": "ar46_baseline_manual_off",
             "reason": "配置已手动关闭 CleanDual 进攻开关（热回滚 AR4.6 基线）",
         })
+
+    # 记录每日 AR4.7 vs AR4.6 Top 候选影子对照（只写 runtime/mining_cache/ar47_scores/shadow_compare/）
+    if ar46_baseline_top:
+        ar47_post_top = [
+            {
+                "code": str(r.code),
+                "name": str(r.name),
+                "score": float(r.score),
+                "ar47_cleandual_pct": getattr(r, "ar47_cleandual_pct", None),
+            }
+            for r in pd.concat([f3a_df.head(6), f2a_df.head(6)], ignore_index=True)
+            .drop_duplicates(subset=["code"])
+            .sort_values("score", ascending=False)
+            .head(6)
+            .itertuples(index=False)
+        ]
+        sh_doc = record_ar47_vs_ar46_shadow_snapshot(
+            trade_date=latest_dt,
+            active_leg_scorer=str(ar47_meta["active_leg_scorer"]),
+            ar47_top=ar47_post_top,
+            ar46_top=ar46_baseline_top,
+            model_version=ar47_meta.get("model_version"),
+        )
+        if sh_doc:
+            ar47_meta["shadow_compare"] = {
+                "trade_date": sh_doc.get("trade_date"),
+                "top4_overlap_count": sh_doc.get("top4_overlap_count"),
+                "ar47_promoted_codes": sh_doc.get("ar47_promoted_codes"),
+                "ar46_replaced_codes": sh_doc.get("ar46_replaced_codes"),
+            }
 
     from services.g3.ai_screening import (
         evaluate_buy_risk_gate,

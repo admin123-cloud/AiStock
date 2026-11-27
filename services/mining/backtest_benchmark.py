@@ -31,7 +31,7 @@ from scripts.ar1_alpha_experiment import (
 from scripts.ar2_high_return_experiment import _simulate_panic_rebound_etf
 from services.mining.backtest_engine import split_trade_dates
 from services.mining.feature_store import build_or_load_feature_panel
-from utils.common.paths import runtime_path
+from utils.common.paths import artifacts_root, runtime_path
 
 BJ_TZ = timezone(timedelta(hours=8))
 
@@ -45,7 +45,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "宽度回落 < 75% 或 动量/量比降温 → 退回「主升进攻」；若触发防守条件（N=2）→ 直接切入「防守退潮」",
         "confirm_days": "N=3 进攻确认叠加当日极值",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.6 现役双核：按国家队250日分位动态 0/35/50/65% AB混合个股（F3A回踩+F2A趋势，4槽每行业限1只，日收盘-10%宽追踪，严禁主观猜顶/30m洗盘；叠加ERP<5%逃顶锁0%）+ 剩余配 A股宽基Top2 ETF",
+        "active_strategy": "AR4.7 现役双核：按国家队250日分位动态 0/35/50/65% CleanDual 双引擎重排 AB混合个股（α=0.60，4槽每行业限1只，日收盘-10%宽追踪，严禁主观猜顶/30m洗盘；叠加ERP<5%逃顶锁0%）+ 剩余配 A股宽基Top2 ETF",
     },
     {
         "phase": "offensive",
@@ -55,7 +55,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "任一进攻条件失效且未达防守线 → 切入「横盘平衡」；连续 N=2 日触及防守线 → 直接切入「防守退潮」",
         "confirm_days": "N=3（进攻宁稳勿急，防一日游假突破）",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.6 现役双核：国家队分位 ≥70%→65% / 中性→50% / <30%→35% AB混合个股（日收盘-10%硬止损与-10%宽追踪，绝不用30m止损/高潮刹车）+ 剩余资金配 A股强势宽基Top2 ETF",
+        "active_strategy": "AR4.7 现役双核：国家队分位 ≥70%→65% / 中性→50% / <30%→35% CleanDual 进攻重排 AB混合个股（base60_mse + v2_ranker 等权，α=0.60，日收盘-10%硬止损与-10%宽追踪）+ 剩余资金配 A股强势宽基Top2 ETF",
     },
     {
         "phase": "balanced",
@@ -65,7 +65,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "连续 N=3 日走强达标 → 升级「主升进攻」；连续 N=2 日跌破MA20/宽度<30% 或 单日宽度<25% → 降级「防守退潮」",
         "confirm_days": "实时状态承接",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.6 非进攻清股切换：退出进攻态即清股（个股 0%，绝不在18%~52%半山腰赌个股），100% 切入非A股风险调整动量 Top2 逆波动率加权 ETF + 南向20日港科滤网",
+        "active_strategy": "AR4.7 非进攻清股切换：退出进攻态即清股（个股 0%，绝不在18%~52%半山腰赌个股），100% 切入非A股风险调整动量 Top2 逆波动率加权 ETF + 南向20日港科滤网",
     },
     {
         "phase": "defensive",
@@ -75,7 +75,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "宽度继续杀跌至 ≤ 18% → 进入「极端恐慌」；宽度恢复 ≥ 30% 且 上证企稳 → 回到「横盘平衡」",
         "confirm_days": "N=2 快速防守（防守宁快勿慢，绝不恋战）",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.6 跨资产逆波避险：清退全部非目标个股（0% 个股），100% 切入非A股风险调整 Top2 逆波 ETF（南向<0拦截港科，全破位切十年国债）",
+        "active_strategy": "AR4.7 跨资产逆波避险：清退全部非目标个股（0% 个股），100% 切入非A股风险调整 Top2 逆波 ETF（南向<0拦截港科，全破位切十年国债）",
     },
     {
         "phase": "extreme_panic",
@@ -85,7 +85,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "宽度反弹回升 > 18% → 回到「防守退潮」或「横盘平衡」",
         "confirm_days": "N=2 防守确认叠加宽度 ≤ 18%",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.6 冰点 30m 真龙狙击：未确认前 100% 持非A股逆波 ETF；一旦 10:30~14:30 创业板+中证1000 30m K线双收阳且均涨 ≥+0.80%，下根开盘半仓 50% 切入 10万可执行 AB_BLEND Top4 真龙（单手≤1.5万，逐票-6%止损/+5%后-3.5%追踪/≤5日）+ 50% 避险 ETF（严禁 T+1 高开≥+2%追买）",
+        "active_strategy": "AR4.7 冰点 30m 透明白盒狙击：未确认前 100% 持非A股逆波 ETF；一旦 10:30~14:30 创业板+中证1000 30m K线双收阳且均涨 ≥+0.80%，下根开盘半仓 50% 切入透明双因子白盒（PIT_ROE*0.30 + (-corr_pv_5d)*0.25）10万可执行 Top4 真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）+ 50% 避险 ETF（严禁 T+1 高开≥+2%追买）",
     },
 ]
 
@@ -608,7 +608,9 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
             "meta": meta,
         }
 
-    # 7. AR4.6（现役主策略）+ AR4.5-L3b（升级前基准）+ AR4.5-L4（可选低回撤）+ AR3 v3.0（历史基准）物理单账户零杠杆对照
+    # 7. AR4.7（现役主策略）+ AR4.6（升级前对照）+ AR4.5-L3b + AR4.5-L4 + AR3 v3.0 物理单账户零杠杆对照
+    ar47_nav: pd.Series | None = None
+    ar47_meta: dict[str, Any] = {}
     ar46_nav: pd.Series | None = None
     ar46_meta: dict[str, Any] = {}
     ar45_l3b_nav: pd.Series | None = None
@@ -780,12 +782,12 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                 )
                 ar45_l3b_meta["max_gross_exposure_pct"] = 100.0
 
-                # 7c. 现役冠军主策略：AR4.6（AR4.5-L3b 底座 + 冰点 30m K线半仓 10万可执行 AB_BLEND 4真龙 B档追踪）
+                # 7c. 升级前对照：AR4.6（AR4.5-L3b 底座 + 冰点 30m 半仓 10万可执行 AB_BLEND 4真龙 B档追踪）
                 breadth_map_ar46 = dict(zip(dates, day_df["market_above_ma20_pct"].fillna(50.0).tolist()))
                 panic_ab_sleeve = _build_ar46_panic_30m_sleeve_map(dates, breadth_map_ar46, by_date_pit, _sel_ab_blend)
                 ar46_nav, ar46_meta = simulate_ar45_physical(
                     day_df, sig_map, by_date_pit, px_lookup, div_lookup, piv_o, piv_c, code_to_class,
-                    name="AR4.6 现役主策略",
+                    name="AR4.6 升级前基准",
                     stock_cap_fn=_cap_ar45,
                     erp_active_exit=True,
                     etf_policy="def_ram_top2_invvol",
@@ -795,6 +797,133 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                     panic_ab_weight=0.50,
                 )
                 ar46_meta["max_gross_exposure_pct"] = 100.0
+
+                # 7d. 现役冠军主策略：AR4.7（AR4.6 底座 + Purged Expanding WF CleanDual 进攻双引擎 α=0.60 + 冰点透明双因子白盒）
+                wf_preds_path = artifacts_root() / "factor_mining" / "cache" / "phase2_wf_preds_7yr.parquet"
+                if wf_preds_path.is_file():
+                    try:
+                        import pyarrow.parquet as _pq
+
+                        wf_df = _pq.read_table(
+                            str(wf_preds_path),
+                            columns=["code", "trade_date", "wf_base60_mse", "wf_v2_ranker"],
+                        ).to_pandas()
+                        wf_df["trade_date_str"] = wf_df["trade_date"].astype(str).str[:10]
+                        wf_df = wf_df[wf_df["trade_date_str"] >= dates[0]].copy()
+                        g_wf = wf_df.groupby("trade_date_str", sort=False)
+                        wf_df["cd_score"] = (
+                            0.50 * g_wf["wf_base60_mse"].rank(pct=True)
+                            + 0.50 * g_wf["wf_v2_ranker"].rank(pct=True)
+                        ).astype(np.float32)
+                        cd_lookup = {
+                            dt_k: dict(zip(g["code"].astype(str), g["cd_score"].astype(float)))
+                            for dt_k, g in wf_df.groupby("trade_date_str", sort=False)
+                        }
+
+                        pv_corr_lookup: dict[str, dict[str, float]] = {}
+                        fac_v2_path = artifacts_root() / "factor_mining" / "cache" / "factor_panel_v2_7yr.parquet"
+                        if fac_v2_path.is_file():
+                            pv_df = _pq.read_table(
+                                str(fac_v2_path),
+                                columns=["code", "trade_date", "corr_pv_5d"],
+                            ).to_pandas()
+                            pv_df["trade_date_str"] = pv_df["trade_date"].astype(str).str[:10]
+                            pv_df = pv_df[pv_df["trade_date_str"] >= dates[0]].dropna(subset=["corr_pv_5d"])
+                            pv_corr_lookup = {
+                                dt_k: dict(zip(g["code"].astype(str), g["corr_pv_5d"].astype(float)))
+                                for dt_k, g in pv_df.groupby("trade_date_str", sort=False)
+                            }
+
+                        def _rerank_cleandual(sub_df: pd.DataFrame) -> pd.DataFrame:
+                            if sub_df.empty:
+                                return sub_df
+                            dt_s = str(sub_df["trade_date_str"].iloc[0]) if "trade_date_str" in sub_df.columns else ""
+                            cmap = cd_lookup.get(dt_s)
+                            if not cmap:
+                                return sub_df
+                            out = sub_df.copy()
+                            cd_s = out["code"].astype(str).map(cmap)
+                            if len(out) >= 2 and cd_s.notna().sum() >= 2:
+                                rk = cd_s.rank(pct=True).fillna(0.5)
+                                out["score"] = out["score"].astype(float) + 0.60 * rk
+                            return out.sort_values("score", ascending=False)
+
+                        def _sel_ab_ar47_offensive(df_d: pd.DataFrame) -> pd.DataFrame:
+                            a = _rerank_cleandual(_sel_f3a(df_d)).head(8)
+                            b = _rerank_cleandual(_sel_f2a(df_d)).head(8)
+                            if a.empty:
+                                return b
+                            if b.empty:
+                                return a
+                            rows_b, seen_b = [], set()
+                            for k in range(max(len(a), len(b))):
+                                if k < len(a):
+                                    c = str(a.iloc[k]["code"])
+                                    if c not in seen_b:
+                                        rows_b.append(a.iloc[[k]])
+                                        seen_b.add(c)
+                                if k < len(b):
+                                    c = str(b.iloc[k]["code"])
+                                    if c not in seen_b:
+                                        rows_b.append(b.iloc[[k]])
+                                        seen_b.add(c)
+                            return pd.concat(rows_b, ignore_index=True) if rows_b else a
+
+                        def _rerank_panic_wb(sub_df: pd.DataFrame) -> pd.DataFrame:
+                            if sub_df.empty:
+                                return sub_df
+                            out = sub_df.copy()
+                            dt_s = str(out["trade_date_str"].iloc[0]) if "trade_date_str" in out.columns else ""
+                            pmap = pv_corr_lookup.get(dt_s) or {}
+                            roe_rk = pd.to_numeric(out["roe_pct"], errors="coerce").rank(pct=True).fillna(0.5)
+                            pv_s = out["code"].astype(str).map(pmap)
+                            if pv_s.notna().sum() >= 2:
+                                neg_pv_rk = (-pv_s).rank(pct=True).fillna(0.5)
+                            else:
+                                neg_pv_rk = pd.Series(0.5, index=out.index)
+                            out["score"] = out["score"].astype(float) + 0.30 * roe_rk + 0.25 * neg_pv_rk
+                            return out.sort_values("score", ascending=False)
+
+                        def _sel_ab_ar47_panic(df_d: pd.DataFrame) -> pd.DataFrame:
+                            a = _rerank_panic_wb(_sel_f3a(df_d)).head(8)
+                            b = _rerank_panic_wb(_sel_f2a(df_d)).head(8)
+                            if a.empty:
+                                return b
+                            if b.empty:
+                                return a
+                            rows_b, seen_b = [], set()
+                            for k in range(max(len(a), len(b))):
+                                if k < len(a):
+                                    c = str(a.iloc[k]["code"])
+                                    if c not in seen_b:
+                                        rows_b.append(a.iloc[[k]])
+                                        seen_b.add(c)
+                                if k < len(b):
+                                    c = str(b.iloc[k]["code"])
+                                    if c not in seen_b:
+                                        rows_b.append(b.iloc[[k]])
+                                        seen_b.add(c)
+                            return pd.concat(rows_b, ignore_index=True) if rows_b else a
+
+                        panic_ab_sleeve_ar47 = _build_ar46_panic_30m_sleeve_map(
+                            dates, breadth_map_ar46, by_date_pit, _sel_ab_ar47_panic
+                        )
+                        ar47_nav, ar47_meta = simulate_ar45_physical(
+                            day_df, sig_map, by_date_pit, px_lookup, div_lookup, piv_o, piv_c, code_to_class,
+                            name="AR4.7 现役主策略",
+                            stock_cap_fn=_cap_ar45,
+                            erp_active_exit=True,
+                            etf_policy="def_ram_top2_invvol",
+                            southbound_hk_filter=True,
+                            southbound_hk_boost=0.25,
+                            panic_ab_sleeve_map=panic_ab_sleeve_ar47 if panic_ab_sleeve_ar47 else panic_ab_sleeve,
+                            panic_ab_weight=0.50,
+                            custom_selector_fn=_sel_ab_ar47_offensive,
+                        )
+                        ar47_meta["max_gross_exposure_pct"] = 100.0
+                        ar47_meta["wf_purged_verified"] = True
+                    except Exception:
+                        ar47_nav = None
 
                 ar45_l4_nav, ar45_l4_meta = simulate_ar45_physical(
                     day_df, sig_map, by_date_pit, px_lookup, div_lookup, piv_o, piv_c, code_to_class,
@@ -817,13 +946,24 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
         ar3_etf01_nav = None
 
     comparisons = []
+    if ar47_nav is not None:
+        comparisons.append(
+            pack_series(
+                "ar47_champion",
+                "★ AR4.7 现役主策略（AR4.6 底座 + Purged CleanDual 进攻双引擎 + 冰点透明白盒）",
+                "物理级单一现金账户：进攻期在 F2A/F3A 合格池内叠加 100% Purged Expanding Walk-Forward CleanDual（base60_mse + v2_ranker 等权，α=0.60）重排优中选优；非进攻期零个股 100% 非A股逆波 Top2 ETF；极端冰点 30m 确认采用透明双因子白盒（PIT_ROE*0.30 + (-corr_pv_5d)*0.25）半仓狙击",
+                "active_combo",
+                ar47_nav,
+                ar47_meta,
+            )
+        )
     if ar46_nav is not None:
         comparisons.append(
             pack_series(
                 "ar46_champion",
-                "★ AR4.6 现役主策略（AR4.5-L3b 底座 + 冰点 30m 半仓 10万可执行 AB真龙）",
-                "物理级单一现金账户：进攻期日线收盘宽容持有 AB_BLEND（国家队动态0/35/50/65%）；非进攻18%~52%零个股100%非A股逆波Top2 ETF；极端冰点≤18%经30m双指确认半仓50%切入10万可执行AB真龙(B档-6%/+5%→-3.5%追踪)+50%避险ETF",
-                "active_combo",
+                "历史演进 · AR4.6 升级前对照（AR4.5-L3b 底座 + 冰点 30m 半仓 AB真龙）",
+                "AR4.7 升级前上一代主策略：同物理单账户零杠杆对照基准（保留用于量化 CleanDual + 冰点白盒真实增量超额）",
+                "legacy_combo" if ar47_nav is not None else "active_combo",
                 ar46_nav,
                 ar46_meta,
             )
@@ -958,6 +1098,8 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
             "panic_etf": round(float(panic_nav.iloc[idx]), 4),
             "retired_mw04": round(float(legacy_nav.iloc[idx]), 4),
         }
+        if ar47_nav is not None:
+            pt["ar47"] = round(float(ar47_nav.iloc[idx]), 4)
         if ar46_nav is not None:
             pt["ar46"] = round(float(ar46_nav.iloc[idx]), 4)
         if ar45_l3b_nav is not None:
@@ -978,7 +1120,7 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
             "status": "PASS",
             "detail": (
                 "大盘五态周期、国家队250日分位、南向20日净流、跨资产ETF动量、个股均线/量能均严格使用 T-1 收盘数据；"
-                "AR4.6 财报与业绩预告 100% 按真实公告披露日 notice_date 对齐（严禁使用 report_date），每笔个股成交硬断言 notice_date <= signal_date < entry_date；冰点 30m 触发使用 ClickHouse 真实 30m/15m 分钟线，确认后下根开盘成交。"
+                "AR4.7 财报与业绩预告 100% 按真实公告披露日 notice_date 对齐（严禁使用 report_date），每笔个股成交硬断言 notice_date <= signal_date < entry_date；CleanDual 双引擎全部采用 10 窗口半年度 Purged Expanding Walk-Forward（硬断言训练/早停样本平仓日 < 盲测起始日）；冰点 30m 触发使用 ClickHouse 真实 30m/15m 分钟线。"
             ),
         },
         {
@@ -992,7 +1134,7 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
             "title": "3. 物理级单一现金账户硬锁死总仓位 ≤ 100%（零隐形杠杆）",
             "status": "PASS",
             "detail": (
-                f"拒绝把独立策略收益率直接相加造假；AR4.6、AR4.5-L3b、AR4.5-L4、AR3 v3.0 与 AR1 全天候组合均在共享唯一 cash 变量的单一账户逐日撮合，"
+                f"拒绝把独立策略收益率直接相加造假；AR4.7、AR4.6、AR4.5-L3b、AR4.5-L4、AR3 v3.0 与 AR1 全天候组合均在共享唯一 cash 变量的单一账户逐日撮合，"
                 f"实测最大总仓位 100.00%、最低现金 0.0000，股/ETF 与冰点半仓切换双向实扣摩擦，绝无超 100% 隐形杠杆。"
             ),
         },

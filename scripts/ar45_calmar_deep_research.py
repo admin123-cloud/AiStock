@@ -201,6 +201,7 @@ def simulate_ar45_physical(
     record_trace: bool = False,
     panic_ab_sleeve_map: dict[str, dict[str, Any]] | None = None,
     panic_ab_weight: float = 0.50,
+    custom_selector_fn: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
 ) -> tuple[pd.Series, dict[str, Any]]:
     """AR4.5 物理单账户零杠杆联合撮合引擎（严格 T-1 可见 -> T 开盘撮合，支持全部新信息源与风控钩子）。"""
     dates = day_df["trade_date"].astype(str).tolist()
@@ -596,16 +597,19 @@ def simulate_ar45_physical(
                 "style_sl": round(float(sig_today.get("style_small_large_20d", 0.0)), 2),
             })
 
-        # E. T日收盘选股（支持动态 F2A / F3A / AB 模式切换）
+        # E. T日收盘选股（支持动态 F2A / F3A / AB 模式切换或自定义 AR4.7 CleanDual 选择器）
         today_cap = stock_cap_fn(dt, reg_today, sig_today)
         if day_tbl is not None and not day_tbl.empty and reg_today in ("offensive", "extreme_offensive") and today_cap > 0:
-            mode = selector_mode_fn(dt, reg_today, sig_today) if selector_mode_fn is not None else "ab"
-            if mode == "f2a":
-                ranked = _sel_f2a_canslim_core(day_tbl)
-            elif mode == "f3a":
-                ranked = _sel_f3a_growth_pullback(day_tbl)
+            if custom_selector_fn is not None:
+                ranked = custom_selector_fn(day_tbl)
             else:
-                ranked = _sel_ab_blend(day_tbl)
+                mode = selector_mode_fn(dt, reg_today, sig_today) if selector_mode_fn is not None else "ab"
+                if mode == "f2a":
+                    ranked = _sel_f2a_canslim_core(day_tbl)
+                elif mode == "f3a":
+                    ranked = _sel_f3a_growth_pullback(day_tbl)
+                else:
+                    ranked = _sel_ab_blend(day_tbl)
             if not ranked.empty:
                 for _, row in ranked.head(max_slots * 3).iterrows():
                     pending_stock_buys.append({

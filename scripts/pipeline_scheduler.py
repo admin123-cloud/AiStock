@@ -544,7 +544,7 @@ def _run_tdx_sector_sync_once(log: Optional[logging.Logger] = None) -> bool:
 
 
 def _run_ar46_postclose_sync_once(log: Optional[logging.Logger] = None) -> None:
-    """执行一次 AR4.6 盘后维护：46只全天候及行业ETF + 国家队份额 + 南向资金 + ERP + 明日调仓预案。"""
+    """执行一次 AR4.7 盘后维护：46只全天候及行业ETF + 国家队份额 + 南向资金 + ERP + 明日调仓预案。"""
     import urllib.request as _urlreq
 
     lg = log or logger
@@ -599,7 +599,7 @@ def _run_ar46_postclose_sync_once(log: Optional[logging.Logger] = None) -> None:
         plan = _get("/api/g3/mining/ar3/rebalance-plan?account_id=acct1&smooth_step=true&persist=true", timeout=90)
         _post("/api/g3/premarket-brief/generate", payload={"push_wechat": False}, timeout=90)
         lg.info(
-            "[ar45_postclose_sync] 明日AR4.6调仓预案与简报缓存已刷新: regime=%s sells=%d buys=%d",
+            "[ar45_postclose_sync] 明日AR4.7调仓预案与简报缓存已刷新: regime=%s sells=%d buys=%d",
             plan.get("regime"), len(plan.get("sell_orders") or []), len(plan.get("buy_orders") or []),
         )
     except Exception as exc:  # noqa: BLE001
@@ -607,7 +607,7 @@ def _run_ar46_postclose_sync_once(log: Optional[logging.Logger] = None) -> None:
 
 
 def _run_ar4_macro_late_sync_once(log: Optional[logging.Logger] = None, *, slot: str = "evening") -> None:
-    """晚间(21:30)/盘前(08:35)补齐 T+0 晚公布与 T+1 宏观/份额/南向数据，并刷新 AR4.6 预案缓存。"""
+    """晚间(21:30)/盘前(08:35)补齐 T+0 晚公布与 T+1 宏观/份额/南向数据，并刷新 AR4.7 预案缓存。"""
     import urllib.request as _urlreq
 
     lg = log or logger
@@ -644,7 +644,7 @@ def _run_ar4_macro_late_sync_once(log: Optional[logging.Logger] = None, *, slot:
         plan = _get("/api/g3/mining/ar3/rebalance-plan?account_id=acct1&smooth_step=true&persist=true", timeout=90)
         _post("/api/g3/premarket-brief/generate", payload={"push_wechat": False}, timeout=90)
         lg.info(
-            "[ar4_macro_%s_sync] AR4.6调仓预案与简报缓存已刷新: regime=%s sells=%d buys=%d",
+            "[ar4_macro_%s_sync] AR4.7调仓预案与简报缓存已刷新: regime=%s sells=%d buys=%d",
             slot, plan.get("regime"), len(plan.get("sell_orders") or []), len(plan.get("buy_orders") or []),
         )
     except Exception as exc:  # noqa: BLE001
@@ -673,7 +673,7 @@ def _run_postclose_downstream_hooks(resolved_date: date, log: Optional[logging.L
     except Exception as exc:  # noqa: BLE001
         lg.warning("[postclose_cascade] market_mood 终算异常: %s", exc)
 
-    # 3. AR4.6 46只ETF + 国家队持仓份额 + 南向资金 + 沪深300 ERP + 明日预案同步
+    # 3. AR4.7 46只ETF + 国家队持仓份额 + 南向资金 + 沪深300 ERP + 明日预案同步
     _run_ar46_postclose_sync_once(lg)
 
 
@@ -1653,14 +1653,14 @@ def _run_l2_heartbeat(now_bj: datetime, log: logging.Logger) -> dict[str, Any]:
     except Exception as exc:
         log.warning("[t_trade_monitor] 行情刷新失败: %s", exc)
 
-    # 2.5 AR4.6 大盘总闸门（最高权威：非进攻期源头严禁生成任何 A 股个股 buy-T 草案）
+    # 2.5 AR4.7 大盘总闸门（最高权威：非进攻期源头严禁生成任何 A 股个股 buy-T 草案）
     ar45_gate = {"allow_buy": False, "regime": "defensive"}
     try:
         from services.trading.t_notify import get_ar45_buy_gate_status
 
         ar45_gate = get_ar45_buy_gate_status()
     except Exception as exc:  # noqa: BLE001
-        log.warning("[t_trade_monitor] 读取 AR4.6 总闸门异常，按 fail-closed 拦截 buy-T: %s", exc)
+        log.warning("[t_trade_monitor] 读取 AR4.7 总闸门异常，按 fail-closed 拦截 buy-T: %s", exc)
 
     # 3. 逐票评估
     for holding in holdings.get("holdings") or []:
@@ -1720,11 +1720,11 @@ def _run_l2_heartbeat(now_bj: datetime, log: logging.Logger) -> dict[str, Any]:
                 code_report["suppressed"] = "cooldown"
                 report["codes"][code] = code_report
                 continue
-            # 2) AR4.6 大盘总闸门拦截：防守/平衡/恐慌期严禁发出任何 A 股个股 buy-T 买入提醒
+            # 2) AR4.7 大盘总闸门拦截：防守/平衡/恐慌期严禁发出任何 A 股个股 buy-T 买入提醒
             if "buy" in str(signal).lower() and not ar45_gate.get("allow_buy"):
                 code_report["suppressed"] = f"ar45_{ar45_gate.get('regime', 'defensive')}_buy_blocked"
                 log.info(
-                    "[t_trade_monitor] AR4.6 总闸门拦截 %s(%s) buy-T 信号（当前大盘=%s，严禁买A股）",
+                    "[t_trade_monitor] AR4.7 总闸门拦截 %s(%s) buy-T 信号（当前大盘=%s，严禁买A股）",
                     name,
                     code,
                     ar45_gate.get("regime"),
@@ -2205,7 +2205,7 @@ def serve(
     )
     logger.info("调度注册：tdx_sector_sync cron=[day_of_week=%s 16:45 Asia/Shanghai]（通达信标准板块盘后同步）", CRON_DAY_OF_WEEK)
 
-    # 每日盘后 17:15 容器级 24/7 自动喂料 AR4.6：46只全天候及行业ETF + 上交所国家队份额 + 南向资金 + 沪深300 ERP + 明日调仓预案
+    # 每日盘后 17:15 容器级 24/7 自动喂料 AR4.7：46只全天候及行业ETF + 上交所国家队份额 + 南向资金 + 沪深300 ERP + 明日调仓预案
     def _run_ar45_postclose_sync_job() -> None:
         now_bj = cn_now()
         try:
@@ -2221,12 +2221,12 @@ def serve(
         _run_ar45_postclose_sync_job,
         trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour=17, minute=15, timezone=BEIJING_TZ),
         id="ar45_postclose_sync",
-        name="AR4.6 46只ETF+国家队份额+南向资金+ERP盘后24/7自动喂料（工作日 17:15）",
+        name="AR4.7 46只ETF+国家队份额+南向资金+ERP盘后24/7自动喂料（工作日 17:15）",
         max_instances=1,
         coalesce=True,
         replace_existing=True,
     )
-    logger.info("调度注册：ar45_postclose_sync cron=[day_of_week=%s 17:15 Asia/Shanghai]（AR4.6 46只ETF+国家队+南向+ERP盘后同步）", CRON_DAY_OF_WEEK)
+    logger.info("调度注册：ar45_postclose_sync cron=[day_of_week=%s 17:15 Asia/Shanghai]（AR4.7 46只ETF+国家队+南向+ERP盘后同步）", CRON_DAY_OF_WEEK)
 
     # 晚间 21:30 + 盘前 08:35 二次补齐：覆盖上交所 ETF 份额(20:00~21:30)、南向资金(17:30~18:30)、中债10Y/PE 与隔夜美债10Y(次日07:30~08:30)
     def _run_ar4_macro_late_job(slot: str) -> None:
@@ -2244,7 +2244,7 @@ def serve(
         args=["evening"],
         trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour=21, minute=30, timezone=BEIJING_TZ),
         id="ar4_macro_evening_sync",
-        name="AR4.6 晚间补齐国家队份额+南向资金+中债/PE（工作日 21:30）",
+        name="AR4.7 晚间补齐国家队份额+南向资金+中债/PE（工作日 21:30）",
         max_instances=1,
         coalesce=True,
         replace_existing=True,
@@ -2254,7 +2254,7 @@ def serve(
         args=["premarket"],
         trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour=8, minute=35, timezone=BEIJING_TZ),
         id="ar4_macro_premarket_sync",
-        name="AR4.6 盘前终齐隔夜美债10Y+延迟份额/南向（工作日 08:35）",
+        name="AR4.7 盘前终齐隔夜美债10Y+延迟份额/南向（工作日 08:35）",
         max_instances=1,
         coalesce=True,
         replace_existing=True,
@@ -2332,7 +2332,7 @@ def serve(
             f"📅 AiStock AR4.7 半年度无前视模型滚训窗口开启 ({today_s})",
             (
                 f"- 窗口日期：{today_s}\n"
-                "- 建议操作：执行 `shadow_model_trainer.py --as-of "
+                "- 建议操作：执行 `scripts/ar47_semiannual_retrain.py --as-of "
                 f"{today_s}` 生成 Purged 6模型候选包，核验 4 道准入门禁后审批切换 `ar47_models/latest`。"
             ),
             cooldown_key=f"ar47_retrain_notice_{today_s}",
@@ -2388,7 +2388,7 @@ def serve(
         "调度注册：AR4.7 全自动运营 (daily_score@17:40 / ai_screen@17:55 / premarket_gate@08:50 / weekly_drift@Sun10:00 / semiannual@Jan1,Jul1)"
     )
 
-    # 注册 acct1 AR4.6 专属盘前/盘中/盘后微信智能买卖提醒（对齐 acct2 同款体验，严格 AR4.6 策略驱动）
+    # 注册 acct1 AR4.7 专属盘前/盘中/盘后微信智能买卖提醒（对齐 acct2 同款体验，严格 AR4.7 策略驱动）
     def _run_acct1_ar45_advisor_job(mode: str) -> None:
         import urllib.request as _urlreq
 
@@ -2421,7 +2421,7 @@ def serve(
         lambda: _run_acct1_ar45_advisor_job("premarket"),
         trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour=9, minute=15, timezone=BEIJING_TZ),
         id="acct1_ar45_premarket",
-        name="acct1 AR4.6 盘前作战计划推送（工作日 09:15）",
+        name="acct1 AR4.7 盘前作战计划推送（工作日 09:15）",
         max_instances=1,
         coalesce=True,
         replace_existing=True,
@@ -2430,7 +2430,7 @@ def serve(
         lambda: _run_acct1_ar45_advisor_job("intraday"),
         trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour="9-11,13-14", minute="5,15,25,35,45,55", timezone=BEIJING_TZ),
         id="acct1_ar45_intraday",
-        name="acct1 AR4.6 盘中实时买卖提醒（工作日 09:35~14:50 每10m）",
+        name="acct1 AR4.7 盘中实时买卖提醒（工作日 09:35~14:50 每10m）",
         max_instances=1,
         coalesce=True,
         replace_existing=True,
@@ -2439,7 +2439,7 @@ def serve(
         lambda: _run_acct1_ar45_advisor_job("eod"),
         trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour=15, minute=15, timezone=BEIJING_TZ),
         id="acct1_ar45_eod",
-        name="acct1 AR4.6 日终真钱复盘推送（工作日 15:15）",
+        name="acct1 AR4.7 日终真钱复盘推送（工作日 15:15）",
         max_instances=1,
         coalesce=True,
         replace_existing=True,
@@ -2653,7 +2653,7 @@ def serve(
     )
     logger.info("调度注册：ai_bus_heartbeat_watch (cron=09:05~15:05 每5m mon-fri Asia/Shanghai)")
 
-    # ── AR3/AR4.6 盘中哨兵（收编原 Windows 任务 AiStock_AR3_IntradaySentinel） ──
+    # ── AR3/AR4.7 盘中哨兵（收编原 Windows 任务 AiStock_AR3_IntradaySentinel） ──
     def _run_ar3_intraday_sentinel_job() -> None:
         try:
             now_bj = datetime.now(BEIJING_TZ)
@@ -2671,7 +2671,7 @@ def serve(
         _run_ar3_intraday_sentinel_job,
         trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour="9-14", minute="10,25,40,55", timezone=BEIJING_TZ),
         id="ar3_intraday_sentinel",
-        name="AR4.6 盘中哨兵（09:40~14:55 每15m）",
+        name="AR4.7 盘中哨兵（09:40~14:55 每15m）",
         max_instances=1,
         coalesce=True,
         replace_existing=True,

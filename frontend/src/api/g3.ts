@@ -1258,6 +1258,7 @@ export interface G3BacktestCurvePoint {
   lowvol: number
   panic_etf: number
   retired_mw04: number
+  ar47?: number
   ar46?: number
   ar45_l3b?: number
   ar45_l4?: number
@@ -1304,8 +1305,50 @@ export interface G3AR3Config {
   effective_stock_budget_cap_pct?: number
   dynamic_cap_reason?: string
   max_slots: number
+  enable_cleandual_offensive?: boolean
+  cleandual_alpha?: number
+  enable_panic_whitebox?: boolean
   updated_at?: string | null
   note?: string
+}
+
+export interface G3AR47SnapshotHealth {
+  snapshot_available: boolean
+  snapshot_trade_date?: string | null
+  model_version?: string | null
+  liq200_count?: number | null
+  feature_min_cov_pct?: number | null
+  generated_at_bj?: string | null
+  snapshot_reason?: string | null
+  weekly_audit_healthy?: boolean | null
+  weekly_audited_at_bj?: string | null
+  weekly_low_cov_count?: number | null
+  shadow_compare_date?: string | null
+  shadow_top4_overlap?: number | null
+  shadow_promoted?: string[]
+  shadow_replaced?: string[]
+}
+
+export interface G3AR47Status {
+  strategy_version: 'AR4.7' | 'AR4.7' | string
+  active_leg_scorer: string
+  cleandual_active: boolean
+  panic_whitebox_active: boolean
+  fallback_to_ar46: boolean
+  model_version?: string | null
+  score_trade_date?: string | null
+  liq200_count?: number | null
+  feature_min_cov_pct?: number | null
+  weekly_audit_healthy?: boolean | null
+  alpha?: number
+  reason?: string
+  cleandual_snapshot_health?: G3AR47SnapshotHealth
+  shadow_compare?: {
+    trade_date?: string
+    top4_overlap_count?: number
+    ar47_promoted_codes?: string[]
+    ar46_replaced_codes?: string[]
+  }
 }
 
 export interface G3AR4MacroDecision {
@@ -1465,6 +1508,13 @@ export interface G3AR3StockCandidate {
   revenue_yoy_pct?: number | null
   roe_pct?: number | null
   score: number
+  ar47_base_score?: number | null
+  ar47_cleandual_pct?: number | null
+  ar47_base60_pct?: number | null
+  ar47_ranker_pct?: number | null
+  ar47_deduct_ratio?: number | null
+  ar47_fc_surprise?: number | null
+  corr_pv_5d?: number | null
   industry_duplicate: boolean
   slot_rank?: number | null
   suggested_weight_pct: number
@@ -1492,6 +1542,7 @@ export interface G3AR3DualCoreRadarResponse {
   is_offensive: boolean
   is_panic_ab_active?: boolean
   config: G3AR3Config
+  ar47_status?: G3AR47Status
   stock_mode_options: Array<{ id: G3AR3Config['active_stock_mode']; label: string; short_label: string; desc: string }>
   etf_mode_options: Array<{ id: G3AR3Config['etf_core_mode']; label: string; short_label: string; desc: string }>
   evidence: Record<string, { cum_ret_pct: number; ann_ret_pct: number; max_dd_pct: number; sharpe: number; calmar: number; oos_pct: number }>
@@ -1881,7 +1932,7 @@ export const pushG3AR3PlanWechat = (accountId = 'acct1', smoothStep = true) =>
   )
 
 // ---------------------------------------------------------------------------
-// AR4.6 实盘复盘与三腿真钱归因（新复盘中心唯一主数据源）
+// AR4.7 实盘复盘与三腿真钱归因（新复盘中心唯一主数据源）
 // ---------------------------------------------------------------------------
 
 export interface G3AR45ReviewNavPoint {

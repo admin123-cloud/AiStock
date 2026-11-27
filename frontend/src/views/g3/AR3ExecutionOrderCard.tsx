@@ -278,7 +278,7 @@ export default function AR3ExecutionOrderCard({
     try {
       const res = await pushG3AR3PlanWechat(accountId, smoothStep)
       if (res.status === 'ok') {
-        setMsg(`已将 ${res.plan_date || '今日'} AR4.6 调仓单推送到你的微信。`)
+        setMsg(`已将 ${res.plan_date || '今日'} AR4.7 调仓单推送到你的微信。`)
       } else {
         setErr(`微信推送未成功：${JSON.stringify(res.wechat)}`)
       }
@@ -391,7 +391,7 @@ export default function AR3ExecutionOrderCard({
       {plan?.panic_campaign?.active && plan.panic_campaign.summary && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/40 bg-sky-950/25 px-4 py-2.5 text-xs text-sky-100">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge color="blue">🧊 AR4.6 冰点战役进行中</Badge>
+            <Badge color="blue">🧊 AR4.7 冰点战役进行中</Badge>
             <span>{plan.panic_campaign.summary}</span>
           </div>
           <span className="text-sky-300/90">B 档退出：-6% 硬止损 / +5% 后回撤 -3.5% / 宽度 ≥38% / T+5 尾盘</span>
