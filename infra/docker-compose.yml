@@ -58,6 +58,7 @@ services:
       - F:/Aistock/runtime/g3_prefill_drafts:/aistock/data/runtime/g3_prefill_drafts
       - F:/Aistock/runtime/g3_etf_shadow:/aistock/data/runtime/g3_etf_shadow
       - F:/Aistock/runtime/acct1_advisor:/aistock/data/runtime/acct1_advisor
+      - F:/Aistock/runtime/acct2_managed:/aistock/data/runtime/acct2_managed:ro
       - F:/Aistock/runtime/mining_cache:/aistock/data/runtime/mining_cache
       - F:/Aistock/runtime/mining_runs:/aistock/data/runtime/mining_runs
       - F:/Aistock/runtime/mining_contracts:/aistock/data/runtime/mining_contracts

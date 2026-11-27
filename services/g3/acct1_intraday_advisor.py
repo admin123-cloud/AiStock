@@ -984,6 +984,55 @@ def run_acct1_advisor(
             f"{'卖出' if o['side'] == 'SELL' else '买入'} {o['name']}({o['code']}) {o['shares']}股 @ ¥{o['price']}"
             for o in executable_orders
         ]
+        # 提取 acct2 副号（方案 A：AR4.6 纯 ETF 镜像，零个股）实盘现状与规则，同步纳入规则快照与 AI 播报上下文
+        acct2_info: dict[str, Any] = {}
+        acct2_line = ""
+        try:
+            acct2_raw = next(
+                (
+                    a
+                    for a in (eff_overview.get("accounts") or [])
+                    if isinstance(a, Mapping) and str(a.get("account_id") or "") == "acct2"
+                ),
+                None,
+            )
+            acct2_policy: dict[str, Any] = {}
+            if base_dir is None:
+                p2 = runtime_path("acct2_managed") / "ar46_etf_policy.json"
+                if p2.is_file():
+                    acct2_policy = _load_json(p2)
+            if isinstance(acct2_raw, Mapping):
+                f2 = acct2_raw.get("funds") or {}
+                h2 = [h for h in (acct2_raw.get("holdings") or []) if isinstance(h, Mapping) and float(h.get("quantity") or 0) > 0]
+                ta2 = float(f2.get("total_assets") or 0.0)
+                av2 = float(f2.get("available") or 0.0)
+                mv2 = float(f2.get("market_value") or max(0.0, ta2 - av2))
+                pos2 = round((mv2 / ta2) * 100.0, 1) if ta2 > 0 else 0.0
+                if is_offensive:
+                    a2_mode_hint = "主升进攻期跟随 AR4.6 宽基动量 Top2 ETF（159915/512100/510300/510500），零个股"
+                elif panic_active or panic_triggered:
+                    a2_mode_hint = "零个股，严禁追高宽基半场，非首启时段回归 AR4.6 防守 ETF 轮动（尾盘可择机 511260 泊车）"
+                else:
+                    a2_mode_hint = "100% 跟随 AR4.6 防守 ETF 5日轮动（511260/512890/518880/513100），零个股"
+                h2_brief = "、".join(f"{h.get('name') or h.get('code')}({h.get('code')})" for h in h2[:3]) if h2 else "空仓待命"
+                acct2_info = {
+                    "account_id": "acct2",
+                    "label": str(acct2_raw.get("label") or acct2_policy.get("label") or "广发证券-王*美"),
+                    "strategy_mode": str(acct2_policy.get("strategy_mode") or "AR4.6_ETF_ONLY_MIRROR"),
+                    "total_assets": round(ta2, 2),
+                    "available_cash": round(av2, 2),
+                    "position_pct": pos2,
+                    "holdings_brief": h2_brief,
+                    "guidance": a2_mode_hint,
+                    "rules": acct2_policy.get("rules") or {},
+                }
+                acct2_line = (
+                    f"• acct2 副号（方案A·AR4.6纯ETF镜像）：总资产 ¥{ta2:,.0f}｜可用现金 ¥{av2:,.0f}｜仓位 {pos2}%（{h2_brief}；{a2_mode_hint}）"
+                )
+        except Exception:  # noqa: BLE001
+            acct2_info = {}
+            acct2_line = ""
+
         b_txt = f"{breadth_pct:.2f}%" if breadth_pct is not None else "—"
         if is_offensive:
             gate_desc = "进攻期放行个股"
@@ -1010,6 +1059,7 @@ def run_acct1_advisor(
             f"• 大盘与门禁：{plan['regime_label']}（全市场站上 MA20 宽度 {b_txt}，{gate_desc}）",
             f"• AR4.6 目标组合：{target_summary}",
             f"• acct1 账户现状：总资产 ¥{float(acct['total_assets']):,.0f}｜可用现金 ¥{float(acct['available_cash']):,.0f}｜仓位 {acct.get('position_pct', '—')}%",
+            *([acct2_line] if acct2_line else []),
             f"• 本轮可执行指令：{'；'.join(order_briefs) if order_briefs else '无新增可执行单（等待盘口/门禁触发）'}",
         ]
         risk_flags: list[str] = []
@@ -1044,12 +1094,19 @@ def run_acct1_advisor(
 
                 ai_online, _ = is_session_online()
                 if ai_online:
+                    acct2_prompt_seg = (
+                        f"acct2副号（方案A·AR4.6纯ETF镜像，零个股）：总资产 ¥{acct2_info['total_assets']:,.0f}、"
+                        f"可用现金 ¥{acct2_info['available_cash']:,.0f}、仓位 {acct2_info['position_pct']}%（{acct2_info['holdings_brief']}，{acct2_info['guidance']}），"
+                        if acct2_info
+                        else ""
+                    )
                     ai_prompt = (
-                        f"【10分钟定时盘面播报（仅展示在 /g3/ai-live，禁止推微信）】"
+                        f"【10分钟双账号盘面播报（仅展示在 /g3/ai-live，无风控触发禁止推微信）】"
                         f"请基于 {now_str} 实时数据（大盘：{plan['regime_label']}｜状态：{gate_desc}，宽度：{b_txt}，"
                         f"AR4.6完整目标：{target_summary}，"
-                        f"acct1可用现金 ¥{float(acct['available_cash']):,.0f}，本轮待执行单：{len(executable_orders)} 笔），"
-                        "给出 1 句核心盘面定调（写进 summary）+ 3~4 条简明盘面/资金/纪律要点（写进 answer）。"
+                        f"acct1可用现金 ¥{float(acct['available_cash']):,.0f}，{acct2_prompt_seg}"
+                        f"本轮待执行单：{len(executable_orders)} 笔），"
+                        "给出 1 句核心盘面定调（写进 summary）+ 3~4 条简明双账号(acct1+acct2)盘面/资金/风控纪律要点（写进 answer）。"
                     )
                     job_res = submit_ai_job(
                         kind="intraday_broadcast",
@@ -1067,6 +1124,7 @@ def run_acct1_advisor(
                             "executable_orders": executable_orders,
                             "available_cash": acct["available_cash"],
                             "total_assets": acct["total_assets"],
+                            "acct2": acct2_info,
                             "no_wechat": True,
                         },
                         source="intraday_10m_cron",
