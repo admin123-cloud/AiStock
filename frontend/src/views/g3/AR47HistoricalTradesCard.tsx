@@ -310,7 +310,7 @@ export function AR47HistoricalTradesCard({
                 <TableHeader>标的 & 行业</TableHeader>
                 <TableHeader>策略腿 / 入场大盘</TableHeader>
                 <TableHeader>买价 → 卖价</TableHeader>
-                <TableHeader>持有 / 仓位 / 投入</TableHeader>
+                <TableHeader>持有 / 股数 / 投入</TableHeader>
                 <TableHeader>盈亏值 / 净收益</TableHeader>
                 <TableHeader>退出理由 & 财报对齐</TableHeader>
               </TableRow>
@@ -364,7 +364,12 @@ export function AR47HistoricalTradesCard({
                         </div>
                       </TableCell>
                       <TableCell className="whitespace-nowrap font-mono text-xs text-zinc-300">
-                        <div>{row.days_held} 天</div>
+                        <div>
+                          {row.days_held} 天
+                          {row.shares != null && row.shares > 0
+                            ? ` · ${row.shares.toLocaleString('zh-CN')}${row.leg === 'cross_asset_etf' ? '份' : '股'}`
+                            : ''}
+                        </div>
                         {row.weight_pct != null && row.weight_pct > 0 && (
                           <div className="text-[11px] text-zinc-500">
                             仓位 {row.weight_pct.toFixed(1)}%

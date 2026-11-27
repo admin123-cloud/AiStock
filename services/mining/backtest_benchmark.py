@@ -423,25 +423,28 @@ def _attach_trade_pnl_yuan(
     nav_map: dict[str, float],
     base_capital_yuan: float = BACKTEST_BASE_CAPITAL_YUAN,
 ) -> dict[str, Any]:
-    """确保每笔交易均包含按初始本金折算的投入金额 invested_yuan 与盈亏值 pnl_yuan。"""
-    if trade.get("pnl_yuan") is not None and trade.get("invested_yuan") is not None:
-        return trade
+    """确保每笔交易均包含按初始本金折算的投入金额 invested_yuan、盈亏值 pnl_yuan 与持仓股数 shares。"""
     out = dict(trade)
-    entry_dt = str(out.get("entry_date") or "")
-    nav_entry = 1.0
-    if nav_dates:
-        from bisect import bisect_right
+    if out.get("pnl_yuan") is None or out.get("invested_yuan") is None:
+        entry_dt = str(out.get("entry_date") or "")
+        nav_entry = 1.0
+        if nav_dates:
+            from bisect import bisect_right
 
-        idx = bisect_right(nav_dates, entry_dt) - 1
-        if idx < 0:
-            idx = 0
-        nav_entry = float(nav_map.get(nav_dates[idx], 1.0))
-    weight_pct = float(out.get("weight_pct") or 0.0)
-    ret_pct = float(out.get("ret_pct") or 0.0)
-    invested_yuan = round(base_capital_yuan * nav_entry * (weight_pct / 100.0), 2)
-    pnl_yuan = round(invested_yuan * (ret_pct / 100.0), 2)
-    out["invested_yuan"] = invested_yuan
-    out["pnl_yuan"] = pnl_yuan
+            idx = bisect_right(nav_dates, entry_dt) - 1
+            if idx < 0:
+                idx = 0
+            nav_entry = float(nav_map.get(nav_dates[idx], 1.0))
+        weight_pct = float(out.get("weight_pct") or 0.0)
+        ret_pct = float(out.get("ret_pct") or 0.0)
+        invested_yuan = round(base_capital_yuan * nav_entry * (weight_pct / 100.0), 2)
+        pnl_yuan = round(invested_yuan * (ret_pct / 100.0), 2)
+        out["invested_yuan"] = invested_yuan
+        out["pnl_yuan"] = pnl_yuan
+    if out.get("shares") is None:
+        inv = float(out.get("invested_yuan") or 0.0)
+        ep = float(out.get("entry_px") or 0.0)
+        out["shares"] = int(round(inv / ep)) if (inv > 0 and ep > 0) else 0
     return out
 
 
@@ -451,13 +454,14 @@ def _attach_panic_trade_pnl(
     nav_series: Any,
     base_capital_yuan: float = BACKTEST_BASE_CAPITAL_YUAN,
 ) -> list[dict[str, Any]]:
-    """为冰点 30m 真龙子腿逐笔补齐真实投入金额与盈亏值。"""
+    """为冰点 30m 真龙子腿逐笔补齐真实投入金额、持仓股数与盈亏值。"""
     out: list[dict[str, Any]] = []
     for t in panic_trades:
         row = dict(t)
         dt = str(row.get("entry_date") or "")
         w_pct = float(row.get("weight_pct") or 0.0)
         ret_pct = float(row.get("ret_pct") or 0.0)
+        ep = float(row.get("entry_px") or 0.0)
         alloc = float(alloc_map.get(dt) or 0.0)
         if alloc > 0 and w_pct > 0:
             # panic_ab_weight 默认 50%，单票占比 = w_pct / 50
@@ -465,6 +469,7 @@ def _attach_panic_trade_pnl(
         else:
             nav_v = float(nav_series.get(dt, 1.0)) if hasattr(nav_series, "get") else 1.0
             invested_yuan = round(base_capital_yuan * nav_v * (w_pct / 100.0), 2)
+        row["shares"] = int(round(invested_yuan / ep)) if (invested_yuan > 0 and ep > 0) else 0
         row["invested_yuan"] = invested_yuan
         row["pnl_yuan"] = round(invested_yuan * (ret_pct / 100.0), 2)
         out.append(row)

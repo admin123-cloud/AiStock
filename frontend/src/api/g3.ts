@@ -1311,6 +1311,7 @@ export interface G3BacktestTradeRow {
   ret_pct: number
   peak_gain_pct?: number
   weight_pct?: number
+  shares?: number | null
   invested_yuan?: number | null
   pnl_yuan?: number | null
   regime_at_entry?: string

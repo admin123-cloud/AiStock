@@ -350,6 +350,7 @@ def simulate_ar45_physical(
         total_proceeds = float(em.get("realized_proceeds", 0.0)) + float(final_proceeds)
         invested_yuan = round(cost_basis * base_capital_yuan, 2)
         pnl_yuan = round((total_proceeds - cost_basis) * base_capital_yuan, 2) if cost_basis > 0 else 0.0
+        shares_cnt = int(round(invested_yuan / ep)) if (invested_yuan > 0 and ep > 0) else 0
         trade_ledger.append({
             "leg": "cross_asset_etf",
             "leg_label": "跨资产ETF轮动",
@@ -367,6 +368,7 @@ def simulate_ar45_physical(
             "ret_pct": round(net_ret, 2),
             "peak_gain_pct": round(pk_gain, 2),
             "weight_pct": round(float(em.get("weight_pct", 0.0)), 1),
+            "shares": shares_cnt,
             "invested_yuan": invested_yuan,
             "pnl_yuan": pnl_yuan,
             "regime_at_entry": str(em.get("regime", "")),
@@ -508,6 +510,7 @@ def simulate_ar45_physical(
                     "ret_pct": round(net_ret, 2),
                     "peak_gain_pct": round(pk_gain, 2),
                     "weight_pct": round(float(om.get("weight_pct", 0.0)), 1),
+                    "shares": int(round(pos.shares * base_capital_yuan)),
                     "invested_yuan": round(spend_norm * base_capital_yuan, 2),
                     "pnl_yuan": round((proceeds - spend_norm) * base_capital_yuan, 2) if spend_norm > 0 else 0.0,
                     "regime_at_entry": str(om.get("regime", "")),
@@ -795,6 +798,7 @@ def simulate_ar45_physical(
                 "ret_pct": round(net_ret, 2),
                 "peak_gain_pct": round(pk_gain, 2),
                 "weight_pct": round(float(om.get("weight_pct", 0.0)), 1),
+                "shares": int(round(pos.shares * base_capital_yuan)),
                 "invested_yuan": round(spend_norm * base_capital_yuan, 2),
                 "pnl_yuan": round((cur_val_norm - spend_norm) * base_capital_yuan, 2) if spend_norm > 0 else 0.0,
                 "regime_at_entry": str(om.get("regime", "")),

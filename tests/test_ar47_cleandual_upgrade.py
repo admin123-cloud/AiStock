@@ -249,12 +249,14 @@ def test_backtest_trades_attaches_and_summarizes_pnl_yuan(tmp_path: Path, monkey
     assert res["available"] is True
     assert res["base_capital_yuan"] == 100000.0
     t0, t1 = res["trades"]
-    # 第一笔缺失 pnl_yuan：100000 * 5.5 * 10% = 55000 投入，+2% = +1100
+    # 第一笔缺失 pnl_yuan：100000 * 5.5 * 10% = 55000 投入，+2% = +1100，股数 round(55000/76.2)=722
     assert t0["invested_yuan"] == 55000.0
     assert t0["pnl_yuan"] == 1100.0
+    assert t0["shares"] == 722
     # 第二笔保留台账原值
     assert t1["invested_yuan"] == 250000.0
     assert t1["pnl_yuan"] == -2500.0
+    assert t1["shares"] == 1852
     assert res["filtered_summary"]["total_pnl_yuan"] == -1400.0
     assert res["filtered_summary"]["max_win_yuan"] == 1100.0
     assert res["filtered_summary"]["max_loss_yuan"] == -2500.0
