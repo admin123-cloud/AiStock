@@ -122,6 +122,7 @@ _ALLOWED_PREVIEW_PATHS = frozenset({
     '/api/g3/mining/ar3/shadow-reconcile',
     '/api/g3/mining/ar4/national-team',
     '/api/g3/mining/backtest-report',
+    '/api/g3/mining/backtest-trades',
     '/api/g3/mining/overview',
     '/api/g3/mining/router',
     '/api/g3/mining/runs/{run_id}',
