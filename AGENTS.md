@@ -49,7 +49,7 @@ This repository is the unified AiStock application source under `F:\Aistock\code
 - **Windows 宿主后台与 GUI 自动化铁律**：
   - 严禁在同步命令中用 `Start-Process` 启动常驻守护进程（Windows Job Object 会在命令退出时杀死子进程）；会话内托管守护用 `IsDaemon=True`，系统级常驻桥接用 `schtasks /Run`。
   - 通达信/同花顺 GUI 自动化不得只依赖物理鼠标 `SetCursorPos`（RDP 最小化或锁屏会返回 `ERROR_ACCESS_DENIED=5`）或冷启动单帧截图；必须保留防遮挡校验 + 短重试 + 安全兜底（如 `PostMessageW` 窗口消息点击、渲染轮询、白名单升级弹窗关闭）。
-- **容器代码核验铁律**：生产容器（`aistock-backend`、`aistock-pipeline-runner`、`aistock-frontend`）运行镜像内代码而非宿主机 bind mount；排查或修复线上问题时必须通过 `docker exec` 核验容器内实际生效代码，并在热更新后验证健康接口与调度注册日志。
+- **容器代码、挂载与测试隔离铁律**：生产容器（`aistock-backend`、`aistock-pipeline-runner`、`aistock-frontend`）运行镜像内代码而非宿主机 bind mount；严禁仅用 `docker cp` 热修上线（并发会话运行 `infra/deploy.sh` 会立刻以 `git HEAD` 覆盖回退）。向容器读写的运行态目录落盘前，必须 `docker inspect` 确认真实 bind mount（`aistock-backend` 的 `/aistock/data` 根挂在 `F:\Aistock\runtime\local_observation_preview\data`，未单独挂载的子目录如 `acct1_advisor` 实际落盘于此）。Pytest 传入 `tmp_path`/`base_dir` 或模拟 `accounts_overview` 时，严禁读写宿主机生产 AI Bus 队列或实盘战役状态文件。
 
 ## Migration Notes
 
@@ -73,3 +73,6 @@ Keep code, tests, executable configuration and this short pointer here. Do not a
 - **实盘交易纪律（acct1）**：严格按已验证策略执行、不临时改规则；冰点 30m 触发后严守 `i+6` 冷却锁（期间不续期、不加仓、不补买换股）；微信告警仅在可执行动作或真实风控触发时推送，标题统一 `【acct1·择时看盘】`，正文逐行 `- ` 列表并强制带去重键。
 - **核心跨资产 ETF 池 5 层准入门禁（反事后挑赢家偏差）**：严禁仅凭近 4 年涨幅或单腿回测将扩展 ETF 晋级核心池（Top 2 动量池扩容过多必然引发坑位稀释与假突破磨损）；候选标的必须同时通过 ① 宏观象限正交且无长期 QDII 高溢价失真 ② 近 60 日流动性充沛（拒绝千万级以下僵尸盘）③ 完整物理单账户 AR4.6 消融胜出 ④ `rebal=3/5/7/10d` 参数高原全胜 ⑤ 跨反周期远古盲测（含 `2020~2022` 通胀/股债双杀）不拖累，方可获批晋级。
 - **正式日线表盘中未收盘拦截铁律**：交易日收盘前（`15:05 Asia/Shanghai` 前）执行任何日线同步脚本（如 `sync_cross_asset_etf_daily.py`），必须显式过滤 `trade_date >= today` 的未收盘半日 bar，严禁写入正式日线表造成核心池日期割裂。
+- **实战交易台单一入口与决策 UI 铁律**：全站下单与一键填单入口**唯一收口在 `/g3/desk`**，`/g3/signals` 仅负责选股与排雷展示（含独立「排雷情况」列），严禁在雷达页重复放下单按钮。`/g3/desk` 顶部采用双环形图对比「策略目标 vs 实盘持仓」，下方严格拆为「表 1 实盘持仓全量 + 表 2 待买入清单」；策略预期内且已对齐的持仓不渲染操作按钮；所有买单必须显式给出「跌破放弃买入红线」与「不追高上限」。
+- **AI 排雷四层硬门禁铁律（INC-20261126-000711）**：AI 排雷严禁「只展示不拦截」；选股排序、冰点 30m 分配、10 分钟巡检与 L2 预填四层买侧必须统一走 `evaluate_buy_risk_gate`（硬禁买：红灯 / 黄灯≤2分 / ST / 近12个月刚摘帽；黄灯≥3分降权并强制预警）。
+- **跨日 T+1 解冻与冰点战役持久化铁律**：读取券商持仓快照必须比对北京时间日期（`snapshot_date_bj < today` 时自动推算跨日 T+1 解冻，仅扣减当日新买 `today_locked_shares`），并保持工作日盘前 `09:05/09:20` 自动刷新；冰点 30m 建仓后必须持久化活跃战役档案（`active_panic_campaign.json`），避免次日失忆将合规冰点真龙误判为预期外清退；B 档硬止损（`-6%`）与追踪止盈触发时必须豁免早盘防割肉延迟立即放行。
