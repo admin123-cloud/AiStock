@@ -452,6 +452,20 @@ def poll_and_push_new_drafts_once(
     if cfg.get("only_trading_hours", True) and not _in_trading_hours(now_dt):
         return 0
 
+    # 2026-11-27 统一战线收口：生产环境下若 push_policy.json 启用了 pause_legacy_t_trade_push 或 pause_intraday_auto_push，
+    # 严禁旧版做T（RSI/VWAP 高抛减仓）后台线程绕过 AI 审单闸门直接向微信发单！
+    if tracker_dir_override is None:
+        try:
+            pol_fp = runtime_path("acct1_advisor") / "push_policy.json"
+            if pol_fp.is_file():
+                pol = json.loads(pol_fp.read_text(encoding="utf-8"))
+                if isinstance(pol, dict) and (
+                    bool(pol.get("pause_legacy_t_trade_push")) or bool(pol.get("pause_intraday_auto_push"))
+                ):
+                    return 0
+        except Exception:  # noqa: BLE001
+            pass
+
     today_str = now_dt.strftime("%Y-%m-%d")
     ymd = today_str.replace("-", "")
     tracker_dir = tracker_dir_override or runtime_path("t_tracker")
