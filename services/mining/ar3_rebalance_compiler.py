@@ -403,8 +403,11 @@ def compile_ar3_rebalance_plan(
             p2 = runtime_path("acct2_managed") / "ar46_etf_policy.json"
             if p2.is_file():
                 p2_doc = json.loads(p2.read_text(encoding="utf-8-sig"))
-                if isinstance(p2_doc, dict) and p2_doc.get("strategy_mode"):
-                    is_etf_only_mirror = str(p2_doc.get("strategy_mode")) == "AR4.7_ETF_ONLY_MIRROR"
+                if isinstance(p2_doc, dict):
+                    if "etf_only_mirror" in p2_doc:
+                        is_etf_only_mirror = bool(p2_doc.get("etf_only_mirror"))
+                    elif p2_doc.get("strategy_mode"):
+                        is_etf_only_mirror = str(p2_doc.get("strategy_mode")).upper().endswith("_ETF_ONLY_MIRROR")
         except Exception:
             pass
     is_panic_ab_active = bool(stock_radar.get("is_panic_ab_active")) and not is_offensive and not is_etf_only_mirror
@@ -695,28 +698,71 @@ def compile_ar3_rebalance_plan(
     # 剩余全部预算（含股票未满槽闲置现金 + 非进攻期 100%）分配给跨资产 ETF 目标篮子
     etf_budget_pct = max(0.0, 100.0 - stock_used_pct)
     etf_targets = etf_radar.get("targets") or []
-    # 2026-11-27 冰点战役底仓防倒腾保护：
-    # 5 日冰点战役期间若非国债防守目标 ETF（如 512890 红利低波）仍在目标篮子内且未超配全额防守权重，
-    # 冻结其现有底仓权重，避免因个股临时占仓导致“今天割红利买国债、3天后战役结束又买回红利”的无意义换手。
+    # 2026-11-27 AR4.7 官方防守 ETF 5日轮动锁 + 冰点期底仓防倒腾保护：
+    # 对齐 simulate_ar45_physical(rebal_every=5)：
+    # ① 5日冰点战役活跃期内，或 ② 距上次防守ETF调仓未满5个交易日且大盘周期未切换时，
+    # 锁定现有已持有的非A股防守ETF底仓（如 512890 红利低波 / 511260 十年国债），避免在 MA20 附近天天无意义换手。
     frozen_etf_weights: dict[str, float] = {}
-    if panic_campaign.get("active") and not is_offensive and total_assets > 0 and len(etf_targets) >= 2:
+    etf_rebal_locked = False
+    etf_lock_reason = ""
+    if not is_offensive and total_assets > 0:
+        if panic_campaign.get("active"):
+            etf_rebal_locked = True
+            etf_lock_reason = f"AR4.7 冰点战役 T+{int(panic_campaign.get('held_days') or 0)}/{int(panic_campaign.get('max_hold_days') or 5)} 期间冻结现有防守底仓，待战役结束统一切换"
+        elif acct["account_id"] == DEFAULT_PRIMARY_ACCOUNT_ID and (panic_campaign_dir is not None or accounts_overview is None):
+            try:
+                from services.g3.panic_campaign import count_trading_days_between
+
+                lock_dir = Path(panic_campaign_dir) if panic_campaign_dir is not None else runtime_path("acct1_advisor")
+                lock_fp = lock_dir / "etf_rebal_lock.json"
+                if lock_fp.is_file():
+                    l_doc = json.loads(lock_fp.read_text(encoding="utf-8-sig"))
+                    last_dt = str(l_doc.get("last_rebal_date") or "").strip()[:10]
+                    locked_reg = str(l_doc.get("locked_regime") or "").strip()
+                    rebal_every = int(l_doc.get("rebal_every_days") or 5)
+                    if last_dt and (not locked_reg or locked_reg == regime):
+                        elapsed_td = count_trading_days_between(last_dt, today_str)
+                        if 0 <= elapsed_td < rebal_every:
+                            etf_rebal_locked = True
+                            etf_lock_reason = f"AR4.7 防守 ETF 5日轮动锁（上次调仓 {last_dt}，已持 {elapsed_td}/{rebal_every} 交易日且大盘周期未切换）"
+            except Exception:
+                pass
+
+    if etf_rebal_locked and total_assets > 0:
         rem_budget = etf_budget_pct
-        for item in etf_targets:
-            c6 = str(item["code"])
-            if c6 == "511260":
-                continue
-            h_e = holdings_by_code.get(c6)
-            if not h_e or h_e["shares"] <= 0:
-                continue
-            bw = float(item.get("basket_weight_pct") or 0.0) / 100.0
-            full_w_pct = bw * 100.0
-            prop_w_pct = etf_budget_pct * bw
-            e_px = float((holding_live_quotes.get(c6) or {}).get("price") or h_e["current_price"] or item.get("close") or 0.0)
+        etf_univ_by_code = {str(u.get("code") or "").zfill(6): u for u in (etf_radar.get("universe") or []) if isinstance(u, Mapping)}
+        held_def_etfs = [
+            h_e for h_e in acct["holdings"]
+            if h_e.get("is_etf") and int(h_e.get("shares") or 0) > 0
+            and str((etf_univ_by_code.get(h_e["code"]) or {}).get("asset_class") or "bond") != "cn_broad"
+        ]
+        for h_e in held_def_etfs:
+            c6 = h_e["code"]
+            e_px = float((holding_live_quotes.get(c6) or {}).get("price") or h_e["current_price"] or 0.0)
             cur_w_pct = (h_e["shares"] * e_px / total_assets * 100.0) if e_px > 0 else 0.0
-            if prop_w_pct < cur_w_pct <= full_w_pct + 5.0:
+            if cur_w_pct > 0 and rem_budget > 0.5:
                 kept_e_w = round(min(rem_budget, cur_w_pct), 2)
                 frozen_etf_weights[c6] = kept_e_w
                 rem_budget = max(0.0, rem_budget - kept_e_w)
+                u_info = etf_univ_by_code.get(c6) or {}
+                if c6 not in {str(x["code"]) for x in etf_targets}:
+                    target_map[c6] = {
+                        "code": c6,
+                        "name": str(u_info.get("name") or h_e.get("name") or c6),
+                        "asset_kind": "etf",
+                        "entry_rule": "defensive_etf_rebal_lock",
+                        "is_panic_etf": False,
+                        "target_weight_pct": kept_e_w,
+                        "ref_price": round(e_px, 4),
+                        "ma20": u_info.get("ma20"),
+                        "ma10": None,
+                        "stop_loss_price": round(float(u_info["ma20"]), 3) if u_info.get("ma20") else None,
+                        "reason": etf_lock_reason,
+                        "source_label": "AR4.7 5日轮动锁底仓",
+                        "notice_date": None,
+                        "net_profit_yoy_pct": None,
+                        "qdii_notice": None,
+                    }
 
     rem_etf_budget = max(0.0, etf_budget_pct - sum(frozen_etf_weights.values()))
     rem_bw_sum = sum(
@@ -733,6 +779,8 @@ def compile_ar3_rebalance_plan(
             w_pct = round(rem_etf_budget * (bw / rem_bw_sum), 2)
         else:
             w_pct = round(etf_budget_pct * bw, 2)
+        if w_pct < 1.0 and etf_rebal_locked:
+            continue
         if w_pct <= 0.5:
             continue
         is_panic_etf = bool(etf_radar.get("panic_triggered")) and c6 in ("159915", "512100")

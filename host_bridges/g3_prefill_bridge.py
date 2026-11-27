@@ -218,6 +218,25 @@ def process_one_prefill_request(
     req_path.unlink(missing_ok=True)
     write_heartbeat(root, state="idle", active_draft_id=None)
     logger.info("预填完成 draft_id=%s ok=%s status=%s", draft_id, out["ok"], out["status"])
+
+    # 故障告警双通道铁律：若桌面锁屏/前台占用/控件异常导致无法预填下单，立即双发微信 + QQ 邮箱告警（隔离单测传入 filler_fn 时跳过）
+    if not out.get("ok") and filler_fn is None:
+        try:
+            from services.trading.t_notify import load_notify_config, send_wechat_notification
+
+            base_cfg = load_notify_config()
+            title = f"🚨 【{ticket['account']}·同花顺预填失败告警】{ticket['side']} {ticket['code']}"
+            body = "\n".join([
+                f"- 账号：`{ticket['account']}`｜委托：`{ticket['side']} {ticket['code']} {ticket['qty']}股 @ ¥{ticket['price']}`",
+                f"- 失败状态：`{out.get('status')}`",
+                f"- 详细原因：{out.get('message')}",
+                f"- 发生时间：`{out.get('finished_at')}`",
+                "- 处理建议：请检查远程桌面是否锁屏/最小化或同花顺窗口被弹窗遮挡，解锁后在 `/g3/desk` 重试或手动下单。",
+            ])
+            send_wechat_notification(title, body, config={**base_cfg, "channel": "ilink_bridge"})
+            send_wechat_notification(title, body, config={**base_cfg, "channel": "qq_email"})
+        except Exception as notify_exc:  # noqa: BLE001
+            logger.warning("预填失败双通道告警发送异常: %s", notify_exc)
     return out
 
 

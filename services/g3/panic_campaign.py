@@ -192,6 +192,9 @@ def evaluate_panic_campaign_state(
     exit_signals: dict[str, dict[str, Any]] = {}
     dirty = False
 
+    # 异常空快照防误清零保护：当券商持仓快照为空（如读账超时/残缺快照）时，绝不可将活跃冰点持仓误标为 exited
+    snapshot_empty_guard = len(holdings_map) == 0
+
     still_held_count = 0
     for raw_code, pos in raw_positions.items():
         if not isinstance(pos, dict):
@@ -200,12 +203,18 @@ def evaluate_panic_campaign_state(
         p_copy = dict(pos)
         h = holdings_map.get(c6)
         if h is None:
-            if p_copy.get("status") != "exited":
+            if not snapshot_empty_guard and p_copy.get("status") != "exited":
                 p_copy["status"] = "exited"
                 p_copy["exited_at"] = today_str
                 dirty = True
             updated_positions[c6] = p_copy
             continue
+
+        # 实盘确有持仓时若此前因异常快照被误标为 exited，自动自愈恢复为 open
+        if p_copy.get("status") != "open":
+            p_copy["status"] = "open"
+            p_copy.pop("exited_at", None)
+            dirty = True
 
         still_held_count += 1
         entry_px = float(p_copy.get("entry_price") or h.get("cost_price") or h.get("current_price") or 0.0)
