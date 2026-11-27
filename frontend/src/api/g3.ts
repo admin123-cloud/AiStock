@@ -1417,6 +1417,11 @@ export interface G3AR3EtfItem {
   asset_class_label: string
   trade_date: string
   close: number
+  live_price?: number | null
+  live_change_pct?: number | null
+  live_quote_ts?: string | null
+  is_live_quote?: boolean
+  live_above_ma20?: boolean
   ret_1d_pct: number
   ret_10d_pct: number
   ret_20d_pct: number
@@ -1443,6 +1448,10 @@ export interface G3AR3StockCandidate {
   source_engine: 'F2A' | 'F3A' | 'BOTH' | string
   source_label: string
   close: number
+  live_price?: number | null
+  live_change_pct?: number | null
+  live_quote_ts?: string | null
+  is_live_quote?: boolean
   stop_loss_price: number
   ret_1d_pct: number
   ret_20d_pct: number
@@ -1546,6 +1555,13 @@ export interface G3AR3DualCoreRadarResponse {
     }
   }
   macro_dashboard?: G3AR4MacroSnapshot
+  live_quotes_meta?: {
+    available: boolean
+    matched_count: number
+    total_codes: number
+    quote_ts?: string | null
+    fetched_at?: string | null
+  }
 }
 
 export const getG3AR4NationalTeamCycle = (years = 3) =>

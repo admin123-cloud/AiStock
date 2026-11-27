@@ -89,6 +89,27 @@ export default function AR3DualCorePanel({
     }
   }, [isExternallyManaged, loadRadar])
 
+  // 交易时段内每 30 秒静默刷新实时行情（后端命中日线缓存后仅耗时 ~80ms 叠加腾讯实时报价）
+  useEffect(() => {
+    if (isExternallyManaged) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      const now = new Date()
+      const day = now.getDay()
+      if (day === 0 || day === 6) return
+      const hhmm = now.getHours() * 100 + now.getMinutes()
+      const inSession = (hhmm >= 925 && hhmm <= 1135) || (hhmm >= 1255 && hhmm <= 1505)
+      if (!inSession) return
+      void getG3AR3Radar(false)
+        .then((res) => {
+          setRadar(res)
+          onRadarUpdated?.(res)
+        })
+        .catch(() => {})
+    }, 30000)
+    return () => window.clearInterval(timer)
+  }, [isExternallyManaged, onRadarUpdated])
+
   const handleSwitchConfig = async (patch: Partial<G3AR3Config>, label: string) => {
     setSaving(true)
     setError('')
@@ -164,6 +185,11 @@ export default function AR3DualCorePanel({
             {mode === 'signals_full' ? '📡 跨资产 ETF 与双核选股雷达' : '⚡ AI 动态决策与持仓执行'}
           </span>
           <Badge color="amber">AR4.6</Badge>
+          {radar?.live_quotes_meta?.available && (
+            <Badge color="emerald">
+              实时行情 {radar.live_quotes_meta.quote_ts || radar.live_quotes_meta.fetched_at}
+            </Badge>
+          )}
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <Button outline disabled={loading || externalRadarLoading} onClick={() => void loadRadar(true)}>
@@ -515,7 +541,7 @@ export default function AR3DualCorePanel({
                           <TableRow>
                             <TableHeader>标的</TableHeader>
                             <TableHeader>大类</TableHeader>
-                            <TableHeader>收盘价</TableHeader>
+                            <TableHeader>最新价</TableHeader>
                             <TableHeader>当日</TableHeader>
                             <TableHeader>10日</TableHeader>
                             <TableHeader>20日波动</TableHeader>
@@ -527,7 +553,12 @@ export default function AR3DualCorePanel({
                         </TableHead>
                         <TableBody>
                           {etf.universe.map((u) => {
-                            const ma20GapPct = u.ma20 > 0 ? ((u.close - u.ma20) / u.ma20) * 100 : null
+                            const displayPx = u.live_price != null && u.live_price > 0 ? u.live_price : u.close
+                            const displayChg = u.live_change_pct != null ? u.live_change_pct : u.ret_1d_pct
+                            const ma20GapPct = u.ma20 > 0 ? ((displayPx - u.ma20) / u.ma20) * 100 : null
+                            const pxTitle = u.is_live_quote
+                              ? `实时价 ${displayPx.toFixed(3)}（${u.live_quote_ts || '盘中'}） · 昨收 ${u.close.toFixed(3)}`
+                              : `日线收盘价（${u.trade_date}）`
                             const targetWeight = targetWeightMap.get(u.ts_code)
                             const isHkTech = Boolean(u.is_hk_tech || u.code === '513180' || u.code === '513050')
                             const sbVal = etf?.sb_net_20d_yi ?? macro?.sb_net_20d_yi
@@ -562,9 +593,14 @@ export default function AR3DualCorePanel({
                                   </span>
                                 </TableCell>
                                 <TableCell className="whitespace-nowrap text-zinc-300">{u.asset_class_label}</TableCell>
-                                <TableCell className="whitespace-nowrap font-mono">{u.close.toFixed(3)}</TableCell>
-                                <TableCell className={`whitespace-nowrap font-mono ${u.ret_1d_pct >= 0 ? 'text-rose-300' : 'text-emerald-300'}`}>
-                                  {fmtSigned(u.ret_1d_pct)}
+                                <TableCell className="whitespace-nowrap font-mono" title={pxTitle}>
+                                  {displayPx.toFixed(3)}
+                                </TableCell>
+                                <TableCell
+                                  className={`whitespace-nowrap font-mono ${displayChg >= 0 ? 'text-rose-300' : 'text-emerald-300'}`}
+                                  title={pxTitle}
+                                >
+                                  {fmtSigned(displayChg)}
                                 </TableCell>
                                 <TableCell className="whitespace-nowrap font-mono">{fmtSigned(u.ret_10d_pct)}</TableCell>
                                 <TableCell className="whitespace-nowrap font-mono text-zinc-400">{u.vol_20d_pct}%</TableCell>
@@ -576,7 +612,7 @@ export default function AR3DualCorePanel({
                                   className={`whitespace-nowrap font-mono font-semibold ${
                                     ma20GapPct != null && ma20GapPct > 0 ? 'text-emerald-300' : 'text-zinc-400'
                                   }`}
-                                  title={u.ma20 > 0 ? `MA20: ${u.ma20.toFixed(3)}` : undefined}
+                                  title={u.ma20 > 0 ? `MA20: ${u.ma20.toFixed(3)} · ${pxTitle}` : undefined}
                                 >
                                   {fmtSigned(ma20GapPct)}
                                 </TableCell>
@@ -775,16 +811,31 @@ export default function AR3DualCorePanel({
                             </div>
                             <div className="text-xs text-zinc-400">{row.industry} · 评分 {row.score}</div>
                           </TableCell>
-                          <TableCell className="whitespace-nowrap font-mono text-sm">
-                            <div className="text-zinc-100">
-                              ¥{row.close.toFixed(2)}{' '}
-                              <span className={row.ret_1d_pct >= 0 ? 'text-rose-300' : 'text-emerald-300'}>
-                                {fmtSigned(row.ret_1d_pct)}
-                              </span>
-                            </div>
-                            <div className="text-xs text-zinc-400">
-                              20日 {fmtSigned(row.ret_20d_pct)} · RS {fmtSigned(row.rs_20d_pct)}
-                            </div>
+                          <TableCell
+                            className="whitespace-nowrap font-mono text-sm"
+                            title={
+                              row.is_live_quote
+                                ? `实时价 ¥${(row.live_price ?? row.close).toFixed(2)}（${row.live_quote_ts || '盘中'}） · 昨收 ¥${row.close.toFixed(2)}`
+                                : `日线收盘价 ¥${row.close.toFixed(2)}`
+                            }
+                          >
+                            {(() => {
+                              const livePx = row.live_price != null && row.live_price > 0 ? row.live_price : row.close
+                              const liveChg = row.live_change_pct != null ? row.live_change_pct : row.ret_1d_pct
+                              return (
+                                <>
+                                  <div className="text-zinc-100">
+                                    ¥{livePx.toFixed(2)}{' '}
+                                    <span className={liveChg >= 0 ? 'text-rose-300' : 'text-emerald-300'}>
+                                      {fmtSigned(liveChg)}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs text-zinc-400">
+                                    20日 {fmtSigned(row.ret_20d_pct)} · RS {fmtSigned(row.rs_20d_pct)}
+                                  </div>
+                                </>
+                              )
+                            })()}
                           </TableCell>
                           <TableCell className="whitespace-nowrap font-mono text-sm">
                             <div className="text-emerald-300">

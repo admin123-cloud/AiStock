@@ -1013,11 +1013,130 @@ def _scan_f2a_f3a_and_money_effect(
     }
 
 
+def _overlay_live_quotes_on_radar(
+    base_payload: Mapping[str, Any],
+    *,
+    live_quotes_override: Optional[Mapping[str, Mapping[str, Any]]] = None,
+) -> dict[str, Any]:
+    """在不污染日线基线缓存的前提下，为 ETF 全景与双核选股雷达批量叠加实时行情（~80ms）。"""
+    payload = dict(base_payload)
+    etf_raw = payload.get("etf_radar")
+    sr_raw = payload.get("stock_radar")
+    etf_radar = dict(etf_raw) if isinstance(etf_raw, Mapping) else etf_raw
+    stock_radar = dict(sr_raw) if isinstance(sr_raw, Mapping) else sr_raw
+
+    codes_set: set[str] = set()
+    if isinstance(etf_radar, Mapping):
+        for bucket_k in ("universe", "targets"):
+            for item in etf_radar.get(bucket_k) or []:
+                if isinstance(item, Mapping) and item.get("code"):
+                    codes_set.add(str(item["code"]).split(".")[0].strip().zfill(6))
+    if isinstance(stock_radar, Mapping):
+        for bucket_k in ("exec_queue", "f2a_candidates", "f3a_candidates"):
+            for item in stock_radar.get(bucket_k) or []:
+                if isinstance(item, Mapping) and item.get("code"):
+                    codes_set.add(str(item["code"]).split(".")[0].strip().zfill(6))
+
+    codes = sorted(codes_set)
+    live_quotes: Mapping[str, Mapping[str, Any]] = {}
+    if live_quotes_override is not None:
+        live_quotes = live_quotes_override
+    elif codes:
+        try:
+            from services.trading.t_daily_plan import fetch_batch_live_quotes
+
+            live_quotes = fetch_batch_live_quotes(codes) or {}
+        except Exception:
+            live_quotes = {}
+
+    matched_codes: set[str] = set()
+    latest_ts = ""
+
+    def _enrich_row(item: Mapping[str, Any], *, is_etf: bool) -> dict[str, Any]:
+        nonlocal latest_ts
+        row = dict(item)
+        c6 = str(row.get("code") or "").split(".")[0].strip().zfill(6)
+        q = live_quotes.get(c6) if isinstance(live_quotes, Mapping) else None
+        if not isinstance(q, Mapping):
+            row["is_live_quote"] = False
+            return row
+        px = q.get("price")
+        try:
+            px_f = float(px) if px is not None else 0.0
+        except (TypeError, ValueError):
+            px_f = 0.0
+        if px_f <= 0:
+            row["is_live_quote"] = False
+            return row
+
+        chg = q.get("change_pct")
+        try:
+            chg_f: Optional[float] = float(chg) if chg is not None else None
+        except (TypeError, ValueError):
+            chg_f = None
+        if chg_f is None:
+            prev_c = q.get("prev_close") or row.get("close")
+            try:
+                prev_f = float(prev_c) if prev_c else 0.0
+                if prev_f > 0:
+                    chg_f = (px_f / prev_f - 1.0) * 100.0
+            except (TypeError, ValueError):
+                chg_f = None
+
+        q_ts = str(q.get("quote_ts") or "")
+        if q_ts and q_ts > latest_ts:
+            latest_ts = q_ts
+        matched_codes.add(c6)
+        row["live_price"] = round(px_f, 3 if is_etf else 2)
+        if chg_f is not None:
+            row["live_change_pct"] = round(chg_f, 2)
+        row["live_quote_ts"] = q_ts or None
+        row["live_quote_source"] = str(q.get("source") or "live")
+        row["is_live_quote"] = True
+        if is_etf:
+            ma20 = row.get("ma20")
+            try:
+                ma20_f = float(ma20) if ma20 else 0.0
+                if ma20_f > 0:
+                    row["live_above_ma20"] = bool(px_f > ma20_f)
+            except (TypeError, ValueError):
+                pass
+        return row
+
+    if isinstance(etf_radar, dict):
+        for bucket_k in ("universe", "targets"):
+            if isinstance(etf_radar.get(bucket_k), list):
+                etf_radar[bucket_k] = [
+                    _enrich_row(x, is_etf=True) if isinstance(x, Mapping) else x
+                    for x in etf_radar[bucket_k]
+                ]
+        payload["etf_radar"] = etf_radar
+
+    if isinstance(stock_radar, dict):
+        for bucket_k in ("exec_queue", "f2a_candidates", "f3a_candidates"):
+            if isinstance(stock_radar.get(bucket_k), list):
+                stock_radar[bucket_k] = [
+                    _enrich_row(x, is_etf=False) if isinstance(x, Mapping) else x
+                    for x in stock_radar[bucket_k]
+                ]
+        payload["stock_radar"] = stock_radar
+
+    payload["live_quotes_meta"] = {
+        "available": len(matched_codes) > 0,
+        "matched_count": len(matched_codes),
+        "total_codes": len(codes),
+        "quote_ts": latest_ts or None,
+        "fetched_at": datetime.now(BJ_TZ).strftime("%H:%M:%S"),
+    }
+    return payload
+
+
 def build_ar3_dual_core_radar(
     *,
     market_gate: Optional[Mapping[str, Any]] = None,
     panic_signal: Optional[Mapping[str, Any]] = None,
     force_refresh: bool = False,
+    include_live_quotes: bool = True,
 ) -> dict[str, Any]:
     """构建 AR4.6 终极双核实时雷达（AR4.5-L3b 底座 + 冰点 30m 半仓 10万可执行 AB_BLEND 真龙）。"""
     from services.mining.ar4_macro_service import get_ar4_macro_snapshot
@@ -1035,7 +1154,8 @@ def build_ar3_dual_core_radar(
         and _RADAR_CACHE["key"] == cache_key
         and now_mono < float(_RADAR_CACHE["expires_at"])
     ):
-        return _RADAR_CACHE["payload"]
+        cached = _RADAR_CACHE["payload"]
+        return _overlay_live_quotes_on_radar(cached) if include_live_quotes else cached
 
     with _RADAR_LOCK:
         now_mono = time.monotonic()
@@ -1045,7 +1165,8 @@ def build_ar3_dual_core_radar(
             and _RADAR_CACHE["key"] == cache_key
             and now_mono < float(_RADAR_CACHE["expires_at"])
         ):
-            return _RADAR_CACHE["payload"]
+            cached = _RADAR_CACHE["payload"]
+            return _overlay_live_quotes_on_radar(cached) if include_live_quotes else cached
 
         macro_snap = get_ar4_macro_snapshot(
             base_stock_cap_pct=int(cfg["stock_budget_cap_pct"]),
@@ -1111,4 +1232,4 @@ def build_ar3_dual_core_radar(
         _RADAR_CACHE["key"] = cache_key
         _RADAR_CACHE["expires_at"] = time.monotonic() + 300.0
         _RADAR_CACHE["payload"] = payload
-        return payload
+        return _overlay_live_quotes_on_radar(payload) if include_live_quotes else payload
