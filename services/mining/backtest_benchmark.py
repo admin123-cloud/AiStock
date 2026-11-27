@@ -454,7 +454,13 @@ def _attach_panic_trade_pnl(
     nav_series: Any,
     base_capital_yuan: float = BACKTEST_BASE_CAPITAL_YUAN,
 ) -> list[dict[str, Any]]:
-    """为冰点 30m 真龙子腿逐笔补齐真实投入金额、持仓股数与盈亏值。"""
+    """为物理账户真实执行的冰点 30m 真龙子腿逐笔补齐精确投入金额、持仓股数与盈亏值（跳过未划拨执行的空单）。"""
+    # 统计同一触发日真实入选的票数，避免 50/3=16.7% 四舍五入引入 0.6% 金额误差
+    day_counts: dict[str, int] = {}
+    for t in panic_trades:
+        dt = str(t.get("entry_date") or "")
+        day_counts[dt] = day_counts.get(dt, 0) + 1
+
     out: list[dict[str, Any]] = []
     for t in panic_trades:
         row = dict(t)
@@ -463,9 +469,12 @@ def _attach_panic_trade_pnl(
         ret_pct = float(row.get("ret_pct") or 0.0)
         ep = float(row.get("entry_px") or 0.0)
         alloc = float(alloc_map.get(dt) or 0.0)
-        if alloc > 0 and w_pct > 0:
-            # panic_ab_weight 默认 50%，单票占比 = w_pct / 50
-            invested_yuan = round(alloc * (w_pct / 50.0) * base_capital_yuan, 2)
+        if alloc_map and alloc <= 1e-9:
+            # 当日大盘处于进攻态或未划拨冰点仓位，物理单账户未实际成交，严禁记入台账
+            continue
+        if alloc > 0:
+            n_pick = max(1, day_counts.get(dt, 1))
+            invested_yuan = round((alloc / n_pick) * base_capital_yuan, 2)
         else:
             nav_v = float(nav_series.get(dt, 1.0)) if hasattr(nav_series, "get") else 1.0
             invested_yuan = round(base_capital_yuan * nav_v * (w_pct / 100.0), 2)
@@ -1508,7 +1517,17 @@ def get_ar47_ar46_backtest_trades(
         for t in (cur.get("trades") or [])
     ]
 
-    years = sorted({str(t.get("entry_date") or "")[:4] for t in all_trades if len(str(t.get("entry_date") or "")) >= 4}, reverse=True)
+    period_end_yr = str((doc.get("period") or {}).get("end") or "")[:4]
+
+    def _settle_year(trade: dict[str, Any]) -> str:
+        ex_d = str(trade.get("exit_date") or "")
+        if len(ex_d) >= 4 and ex_d[:4].isdigit():
+            return ex_d[:4]
+        if period_end_yr and period_end_yr.isdigit():
+            return period_end_yr
+        return str(trade.get("entry_date") or "")[:4]
+
+    years = sorted({_settle_year(t) for t in all_trades if len(_settle_year(t)) == 4}, reverse=True)
 
     leg_clean = str(leg or "all").strip().lower()
     out_clean = str(outcome or "all").strip().lower()
@@ -1524,7 +1543,7 @@ def get_ar47_ar46_backtest_trades(
             continue
         if out_clean == "loss" and r_val > 0:
             continue
-        if yr_clean and yr_clean != "all" and not str(t.get("entry_date") or "").startswith(yr_clean):
+        if yr_clean and yr_clean != "all" and _settle_year(t) != yr_clean:
             continue
         if kw_clean:
             hay = f"{t.get('code','')} {t.get('name','')} {t.get('industry','')} {t.get('exit_reason','')}".lower()

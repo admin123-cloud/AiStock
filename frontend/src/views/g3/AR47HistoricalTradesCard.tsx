@@ -104,7 +104,7 @@ export function AR47HistoricalTradesCard({
           <SectionTitle title={title} />
           <div className="mt-0.5 text-xs text-zinc-400">
             {data?.period
-              ? `回测区间 ${data.period.start} ~ ${data.period.end}（${data.period.trade_days} 交易日）· 含真实双边交易摩擦、真实分红除权与 15m/30m 冰点撮合 · 盈亏值按 ${fmtYuan(data.base_capital_yuan ?? 100000, false)} 初始本金复利推算`
+              ? `回测区间 ${data.period.start} ~ ${data.period.end}（${data.period.trade_days} 交易日）· 含真实双边摩擦、分红除权与 ETF 部分减仓结转 · 盈亏按 ${fmtYuan(data.base_capital_yuan ?? 100000, false)} 初始本金复利实算（年份按平仓结算日归属）`
               : '支持一键切换 AR4.7 与 AR4.6 逐笔复盘每一笔开平仓价、持有天数、盈亏值与退出原因'}
           </div>
         </div>

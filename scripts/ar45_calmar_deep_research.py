@@ -329,28 +329,82 @@ def simulate_ar45_physical(
         "bond": "利率债ETF",
     }
 
-    def _close_etf_record(
+    def _record_etf_sell(
         ec: str,
         exit_dt: str,
         exit_px: float,
+        sell_sh: float,
+        prev_total_sh: float,
+        sell_proceeds: float,
         reason: str,
         *,
+        eq_ref: float = 1.0,
+        is_full_close: bool = False,
         status: str = "closed",
-        final_proceeds: float = 0.0,
     ) -> None:
-        if not record_trades:
+        """按加权平均成本法精确结转 ETF 卖出（支持部分减仓拆笔与清仓平账，确保一分钱不漏）。"""
+        if not record_trades or ec not in etf_open_meta:
             return
-        em = etf_open_meta.pop(ec, None)
-        if not em or em.get("avg_px", 0.0) <= 0:
+        em = etf_open_meta[ec]
+        ep = float(em.get("avg_px", 0.0))
+        if ep <= 0 or prev_total_sh <= 1e-12:
+            if is_full_close:
+                etf_open_meta.pop(ec, None)
             return
-        ep = float(em["avg_px"])
-        net_ret = ((exit_px * (1.0 - ETF_ONE_WAY_COST)) / (ep * (1.0 + ETF_ONE_WAY_COST)) - 1.0) * 100.0 if status == "closed" else ((exit_px / (ep * (1.0 + ETF_ONE_WAY_COST))) - 1.0) * 100.0
+
+        if is_full_close or sell_sh >= prev_total_sh - 1e-12:
+            em = etf_open_meta.pop(ec)
+            cost_basis = float(em.get("cost_basis", 0.0))
+            total_proceeds = float(em.get("realized_proceeds", 0.0)) + float(sell_proceeds)
+            if cost_basis <= 1e-9:
+                return
+            net_ret = ((total_proceeds / cost_basis) - 1.0) * 100.0
+            pk_gain = (float(em.get("peak_px", ep)) / ep - 1.0) * 100.0
+            invested_yuan = round(cost_basis * base_capital_yuan, 2)
+            pnl_yuan = round((total_proceeds - cost_basis) * base_capital_yuan, 2)
+            shares_cnt = int(round(sell_sh * base_capital_yuan))
+            w_pct = round((cost_basis / max(1e-9, eq_ref)) * 100.0, 1)
+            trade_ledger.append({
+                "leg": "cross_asset_etf",
+                "leg_label": "跨资产ETF轮动",
+                "code": ec.split(".")[0],
+                "ts_code": ec,
+                "name": _etf_names.get(ec, ec),
+                "industry": _ASSET_CLS_LABEL.get(code_to_class.get(ec, ""), "跨资产ETF"),
+                "entry_date": em["entry_date"],
+                "entry_time": "09:30",
+                "exit_date": exit_dt if status == "closed" else "持仓中",
+                "exit_time": "09:30" if status == "closed" else "—",
+                "days_held": max(1, int(em.get("days_held", 1))),
+                "entry_px": round(ep, 3),
+                "exit_px": round(float(exit_px), 3),
+                "ret_pct": round(net_ret, 2),
+                "peak_gain_pct": round(pk_gain, 2),
+                "weight_pct": min(100.0, w_pct),
+                "shares": shares_cnt,
+                "invested_yuan": invested_yuan,
+                "pnl_yuan": pnl_yuan,
+                "regime_at_entry": str(em.get("regime", "")),
+                "exit_reason": reason,
+                "status": status,
+            })
+            return
+
+        # 部分减仓：达到 >=0.5% 账户净值则按加权平均成本独立结转成一笔真实已实现交易；极小微调碎单合并至清仓平账
+        frac = min(1.0, max(0.0, sell_sh / prev_total_sh))
+        cur_cost = float(em.get("cost_basis", 0.0))
+        sold_cost = cur_cost * frac
+        if sold_cost < 0.005 * max(1e-9, eq_ref):
+            em["realized_proceeds"] = float(em.get("realized_proceeds", 0.0)) + float(sell_proceeds)
+            return
+
+        em["cost_basis"] = max(0.0, cur_cost - sold_cost)
+        net_ret = ((sell_proceeds / sold_cost) - 1.0) * 100.0 if sold_cost > 1e-9 else 0.0
         pk_gain = (float(em.get("peak_px", ep)) / ep - 1.0) * 100.0
-        cost_basis = float(em.get("cost_basis", 0.0))
-        total_proceeds = float(em.get("realized_proceeds", 0.0)) + float(final_proceeds)
-        invested_yuan = round(cost_basis * base_capital_yuan, 2)
-        pnl_yuan = round((total_proceeds - cost_basis) * base_capital_yuan, 2) if cost_basis > 0 else 0.0
-        shares_cnt = int(round(invested_yuan / ep)) if (invested_yuan > 0 and ep > 0) else 0
+        invested_yuan = round(sold_cost * base_capital_yuan, 2)
+        pnl_yuan = round((sell_proceeds - sold_cost) * base_capital_yuan, 2)
+        shares_cnt = int(round(sell_sh * base_capital_yuan))
+        w_pct = round((sold_cost / max(1e-9, eq_ref)) * 100.0, 1)
         trade_ledger.append({
             "leg": "cross_asset_etf",
             "leg_label": "跨资产ETF轮动",
@@ -360,20 +414,20 @@ def simulate_ar45_physical(
             "industry": _ASSET_CLS_LABEL.get(code_to_class.get(ec, ""), "跨资产ETF"),
             "entry_date": em["entry_date"],
             "entry_time": "09:30",
-            "exit_date": exit_dt if status == "closed" else "持仓中",
-            "exit_time": "09:30" if status == "closed" else "—",
+            "exit_date": exit_dt,
+            "exit_time": "09:30",
             "days_held": max(1, int(em.get("days_held", 1))),
             "entry_px": round(ep, 3),
             "exit_px": round(float(exit_px), 3),
             "ret_pct": round(net_ret, 2),
             "peak_gain_pct": round(pk_gain, 2),
-            "weight_pct": round(float(em.get("weight_pct", 0.0)), 1),
+            "weight_pct": min(100.0, w_pct),
             "shares": shares_cnt,
             "invested_yuan": invested_yuan,
             "pnl_yuan": pnl_yuan,
             "regime_at_entry": str(em.get("regime", "")),
-            "exit_reason": reason,
-            "status": status,
+            "exit_reason": f"{reason}(部分减仓)",
+            "status": "closed",
         })
 
     for i in range(1, len(dates)):
@@ -395,7 +449,10 @@ def simulate_ar45_physical(
                 cash_ps = c10 / 10.0
                 mult = 1.0 + b10 / 10.0
                 if cash_ps > 0:
-                    cash += pos.shares * cash_ps
+                    div_amt = pos.shares * cash_ps
+                    cash += div_amt
+                    if record_trades and code in stock_open_meta:
+                        stock_open_meta[code]["div_cash"] = float(stock_open_meta[code].get("div_cash", 0.0)) + div_amt
                 if mult > 1.0:
                     pos.shares *= mult
                 pos.entry_px = max(0.01, (pos.entry_px - cash_ps) / mult)
@@ -490,7 +547,9 @@ def simulate_ar45_physical(
             if record_trades:
                 om = stock_open_meta.pop(code, {})
                 spend_norm = float(om.get("spend", 0.0))
-                net_ret = ((op * (1.0 - SELL_COST)) / (pos.entry_px * (1.0 + BUY_COST)) - 1.0) * 100.0
+                div_cash = float(om.get("div_cash", 0.0))
+                total_proceeds = proceeds + div_cash
+                net_ret = ((total_proceeds / spend_norm) - 1.0) * 100.0 if spend_norm > 1e-9 else ((op * (1.0 - SELL_COST)) / (pos.entry_px * (1.0 + BUY_COST)) - 1.0) * 100.0
                 pk_gain = (pos.peak_close / pos.entry_px - 1.0) * 100.0
                 trade_ledger.append({
                     "leg": "offensive_stock",
@@ -512,7 +571,7 @@ def simulate_ar45_physical(
                     "weight_pct": round(float(om.get("weight_pct", 0.0)), 1),
                     "shares": int(round(pos.shares * base_capital_yuan)),
                     "invested_yuan": round(spend_norm * base_capital_yuan, 2),
-                    "pnl_yuan": round((proceeds - spend_norm) * base_capital_yuan, 2) if spend_norm > 0 else 0.0,
+                    "pnl_yuan": round((total_proceeds - spend_norm) * base_capital_yuan, 2) if spend_norm > 0 else 0.0,
                     "regime_at_entry": str(om.get("regime", "")),
                     "notice_date": pos.notice_date,
                     "pit_np_yoy": round(float(pos.pit_np_yoy), 1),
@@ -540,15 +599,18 @@ def simulate_ar45_physical(
                         e_op = _etf_open(ec)
                         if e_op <= 0 or etf_shares[ec] <= 1e-12:
                             continue
-                        sell_sh = etf_shares[ec] * frac
+                        prev_sh_e = etf_shares[ec]
+                        sell_sh = prev_sh_e * frac
                         etf_shares[ec] -= sell_sh
                         sell_proceeds = sell_sh * e_op * (1.0 - ETF_ONE_WAY_COST)
                         cash += sell_proceeds
-                        if record_trades and ec in etf_open_meta:
-                            etf_open_meta[ec]["realized_proceeds"] = float(etf_open_meta[ec].get("realized_proceeds", 0.0)) + sell_proceeds
-                        if etf_shares[ec] <= 1e-12:
+                        is_full = etf_shares[ec] <= 1e-12
+                        if is_full:
                             del etf_shares[ec]
-                            _close_etf_record(ec, dt, e_op, f"让位冰点30m({reg_prev})")
+                        _record_etf_sell(
+                            ec, dt, e_op, sell_sh, prev_sh_e, sell_proceeds,
+                            f"让位冰点30m({reg_prev})", eq_ref=total_eq_open, is_full_close=is_full,
+                        )
             alloc_pab = min(target_pab, cash)
             if alloc_pab > 1e-6:
                 cash -= alloc_pab
@@ -592,15 +654,18 @@ def simulate_ar45_physical(
                             e_op = _etf_open(ec)
                             if e_op <= 0 or etf_shares[ec] <= 1e-12:
                                 continue
-                            sell_sh = etf_shares[ec] * frac
+                            prev_sh_e = etf_shares[ec]
+                            sell_sh = prev_sh_e * frac
                             etf_shares[ec] -= sell_sh
                             sell_proceeds = sell_sh * e_op * (1.0 - ETF_ONE_WAY_COST)
                             cash += sell_proceeds
-                            if record_trades and ec in etf_open_meta:
-                                etf_open_meta[ec]["realized_proceeds"] = float(etf_open_meta[ec].get("realized_proceeds", 0.0)) + sell_proceeds
-                            if etf_shares[ec] <= 1e-12:
+                            is_full = etf_shares[ec] <= 1e-12
+                            if is_full:
                                 del etf_shares[ec]
-                                _close_etf_record(ec, dt, e_op, f"让位进攻选股({reg_prev})")
+                            _record_etf_sell(
+                                ec, dt, e_op, sell_sh, prev_sh_e, sell_proceeds,
+                                f"让位进攻选股({reg_prev})", eq_ref=total_eq_open, is_full_close=is_full,
+                            )
 
                 spend = min(target_notional, cash)
                 if spend <= 1e-4:
@@ -645,15 +710,18 @@ def simulate_ar45_physical(
                 cur_val = etf_shares[ec] * e_op
                 tgt_val = etf_pool_budget * etf_target_norm.get(ec, 0.0)
                 if cur_val > tgt_val + 1e-6:
-                    sell_sh = min(etf_shares[ec], (cur_val - tgt_val) / e_op)
+                    prev_sh_e = etf_shares[ec]
+                    sell_sh = min(prev_sh_e, (cur_val - tgt_val) / e_op)
                     etf_shares[ec] -= sell_sh
                     sell_proceeds = sell_sh * e_op * (1.0 - ETF_ONE_WAY_COST)
                     cash += sell_proceeds
-                    if record_trades and ec in etf_open_meta:
-                        etf_open_meta[ec]["realized_proceeds"] = float(etf_open_meta[ec].get("realized_proceeds", 0.0)) + sell_proceeds
-                    if etf_shares[ec] <= 1e-12:
+                    is_full = etf_shares[ec] <= 1e-12
+                    if is_full:
                         del etf_shares[ec]
-                        _close_etf_record(ec, dt, e_op, f"ETF轮动调仓({reg_prev})")
+                    _record_etf_sell(
+                        ec, dt, e_op, sell_sh, prev_sh_e, sell_proceeds,
+                        f"ETF轮动调仓({reg_prev})", eq_ref=total_eq_open, is_full_close=is_full,
+                    )
             total_buy_need = 0.0
             buy_needs: dict[str, float] = {}
             for ec, w in etf_target_norm.items():
@@ -777,8 +845,9 @@ def simulate_ar45_physical(
         for code, pos in list(stock_pos.items()):
             om = stock_open_meta.get(code, {})
             spend_norm = float(om.get("spend", 0.0))
-            cur_val_norm = pos.shares * pos.last_close
-            net_ret = ((pos.last_close / (pos.entry_px * (1.0 + BUY_COST))) - 1.0) * 100.0
+            div_cash = float(om.get("div_cash", 0.0))
+            cur_val_norm = pos.shares * pos.last_close + div_cash
+            net_ret = ((cur_val_norm / spend_norm) - 1.0) * 100.0 if spend_norm > 1e-9 else ((pos.last_close / (pos.entry_px * (1.0 + BUY_COST))) - 1.0) * 100.0
             pk_gain = (pos.peak_close / pos.entry_px - 1.0) * 100.0
             trade_ledger.append({
                 "leg": "offensive_stock",
@@ -807,16 +876,21 @@ def simulate_ar45_physical(
                 "exit_reason": f"期末持仓({last_dt})",
                 "status": "holding",
             })
+        last_eq = float(nav_list[-1]) if nav_list else 1.0
         for ec in list(etf_shares.keys()):
             cl_e = float(piv_c.loc[last_dt, ec]) if (last_dt in piv_c.index and ec in piv_c.columns and pd.notna(piv_c.loc[last_dt, ec])) else 0.0
             if cl_e > 0:
-                _close_etf_record(
+                _record_etf_sell(
                     ec,
                     last_dt,
                     cl_e,
+                    etf_shares[ec],
+                    etf_shares[ec],
+                    etf_shares[ec] * cl_e,
                     f"期末持仓({last_dt})",
+                    eq_ref=last_eq,
+                    is_full_close=True,
                     status="holding",
-                    final_proceeds=etf_shares[ec] * cl_e,
                 )
 
     nav = pd.Series(nav_list, index=dates, dtype=float)
