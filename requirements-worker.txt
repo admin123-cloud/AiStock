@@ -1,0 +1,3 @@
+# AR4.7 Worker 专用增量推理与特征计算依赖（仅装入 aistock-worker，不污染 aistock-backend）
+lightgbm>=4.3.0
+polars>=1.0.0

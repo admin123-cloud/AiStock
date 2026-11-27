@@ -2264,6 +2264,130 @@ def serve(
         CRON_DAY_OF_WEEK,
     )
 
+    # 注册 AR4.7 全自动化盘后打分 / AI排雷联动 / 盘前健康闸门 / 周度特征漂移巡检 / 半年滚训提醒
+    def _run_ar47_daily_score_job() -> None:
+        now_bj = cn_now()
+        try:
+            if not _default_is_trading_day(now_bj.date()):
+                return
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ar47_cleandual_score_daily] 交易日判断失败（fail-closed跳过）: %s", exc)
+            return
+        from services.mining.ar47_cleandual_service import compute_and_persist_ar47_daily_scores
+
+        # 若盘后 30m 尚未齐备，最多间隔 10 分钟自动重试 3 次（仅末次失败发双通道告警）
+        res: dict[str, Any] = {}
+        for attempt in range(1, 4):
+            res = compute_and_persist_ar47_daily_scores(notify_on_fail=(attempt == 3))
+            if res.get("ok"):
+                logger.info(
+                    "[ar47_cleandual_score_daily] 成功 attempt=%d trade_date=%s model=%s liq=%s min_cov=%s%% elapsed=%ss",
+                    attempt, res.get("trade_date"), res.get("model_version"),
+                    res.get("liq200_count"), res.get("feature_min_cov_pct"), res.get("elapsed_sec"),
+                )
+                return
+            logger.warning("[ar47_cleandual_score_daily] attempt=%d 失败: %s", attempt, res.get("error"))
+            if attempt < 3:
+                time.sleep(600)
+
+    def _run_ar47_ai_screening_job() -> None:
+        now_bj = cn_now()
+        try:
+            if not _default_is_trading_day(now_bj.date()):
+                return
+        except Exception:
+            return
+        from services.mining.ar47_cleandual_service import run_ar47_ai_screening_followup
+
+        base = os.getenv("AISTOCK_LOCAL_BASE_URL", "http://127.0.0.1:3000").rstrip("/")
+        try:
+            res = run_ar47_ai_screening_followup(api_base=base)
+            logger.info("[ar47_ai_screening_trigger] 完成: %s", res)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("[ar47_ai_screening_trigger] 异常: %s", exc)
+
+    def _run_ar47_premarket_gate_job() -> None:
+        now_bj = cn_now()
+        try:
+            if not _default_is_trading_day(now_bj.date()):
+                return
+        except Exception:
+            return
+        from services.mining.ar47_cleandual_service import run_ar47_premarket_health_gate
+
+        res = run_ar47_premarket_health_gate(notify_on_fail=True)
+        logger.info("[ar47_premarket_health_gate] 盘前自检: %s", res)
+
+    def _run_ar47_weekly_drift_job() -> None:
+        from services.mining.ar47_cleandual_service import run_ar47_weekly_feature_drift_audit
+
+        res = run_ar47_weekly_feature_drift_audit(notify_on_fail=True)
+        logger.info("[ar47_weekly_feature_drift_audit] 周度巡检: %s", res)
+
+    def _run_ar47_semiannual_retrain_notice_job() -> None:
+        from services.mining.ar47_cleandual_service import send_ar47_dual_channel_alert
+
+        today_s = cn_now().strftime("%Y-%m-%d")
+        send_ar47_dual_channel_alert(
+            f"📅 AiStock AR4.7 半年度无前视模型滚训窗口开启 ({today_s})",
+            (
+                f"- 窗口日期：{today_s}\n"
+                "- 建议操作：执行 `shadow_model_trainer.py --as-of "
+                f"{today_s}` 生成 Purged 6模型候选包，核验 4 道准入门禁后审批切换 `ar47_models/latest`。"
+            ),
+            cooldown_key=f"ar47_retrain_notice_{today_s}",
+            cooldown_sec=86400.0,
+        )
+
+    scheduler.add_job(
+        _run_ar47_daily_score_job,
+        trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour=17, minute=40, timezone=BEIJING_TZ),
+        id="ar47_cleandual_score_daily",
+        name="AR4.7 CleanDual 盘后增量93特征计算与双引擎推理落盘（工作日 17:40）",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _run_ar47_ai_screening_job,
+        trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour=17, minute=55, timezone=BEIJING_TZ),
+        id="ar47_ai_screening_trigger",
+        name="AR4.7 新晋未排雷候选自动派发盘后 AI 深度排雷（工作日 17:55）",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _run_ar47_premarket_gate_job,
+        trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour=8, minute=50, timezone=BEIJING_TZ),
+        id="ar47_premarket_health_gate",
+        name="AR4.7 盘前打分快照健康闸门自检与自动补跑（工作日 08:50）",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _run_ar47_weekly_drift_job,
+        trigger=_Ar45SyncCronTrigger(day_of_week="sun", hour=10, minute=0, timezone=BEIJING_TZ),
+        id="ar47_weekly_feature_drift_audit",
+        name="AR4.7 周度91特征覆盖率与断供漂移巡检（周日 10:00）",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    scheduler.add_job(
+        _run_ar47_semiannual_retrain_notice_job,
+        trigger=_Ar45SyncCronTrigger(month="1,7", day=1, hour=10, minute=0, timezone=BEIJING_TZ),
+        id="ar47_semiannual_retrain_notice",
+        name="AR4.7 半年度 Purged 模型滚训窗口提醒（1月1日/7月1日 10:00）",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    logger.info(
+        "调度注册：AR4.7 全自动运营 (daily_score@17:40 / ai_screen@17:55 / premarket_gate@08:50 / weekly_drift@Sun10:00 / semiannual@Jan1,Jul1)"
+    )
+
     # 注册 acct1 AR4.6 专属盘前/盘中/盘后微信智能买卖提醒（对齐 acct2 同款体验，严格 AR4.6 策略驱动）
     def _run_acct1_ar45_advisor_job(mode: str) -> None:
         import urllib.request as _urlreq

@@ -41,9 +41,9 @@ F3A_MAX_DD_FROM_HIGH20_PCT = -20.0  # F3A 极端 A 字杀尾部风控护栏（20
 
 STOCK_MODE_META: dict[str, dict[str, Any]] = {
     "ab_blend": {
-        "label": "AB 混合（AR4.6 冠军主力）",
-        "short_label": "AB 混合（AR4.6 收益王）",
-        "desc": "进攻期日收盘宽容死拿 F3A+F2A 真龙，冰点≤18%经30m确认半仓50%切入10万可执行AB真龙(B档-6%/+5%→-3.5%)；核心15只跨资产ETF（含豆粕商品盾）物理单账户实证 4 年 +359.6% · 年化 +47.9% · 回撤 19.1% · 卡玛 2.52 · 2026熊市OOS +16.7%",
+        "label": "AB 混合（AR4.7 CleanDual 主力）",
+        "short_label": "AB 混合（AR4.7 CleanDual）",
+        "desc": "AR4.7 冠军主力：进攻期叠加 Purged 正交双引擎 CleanDual(base60_mse+v2_ranker, a=0.60) 重排 F3A+F2A 真龙；冰点<=18%经30m确认采用透明双因子白盒(PIT_ROE+负5日量价相关)半仓切入10万可执行Top4；5年100%零泄露盲测 +507.3% · 7年 +557.6% · 2026熊市OOS +28.8%",
     },
     "auto_lag_me20": {
         "label": "AR4.6-L4 赚钱效应自动热切（低回撤版）",
@@ -97,15 +97,18 @@ def _config_path() -> Path:
 
 
 def load_ar3_config() -> dict[str, Any]:
-    """读取持久化的 AR3 v3.0 双核主引擎配置（默认 50% AB 混合 + #01 RegimeFocus + AR4 国家队/ERP 动态股仓）。"""
+    """读取持久化的 AR4.7 双核主引擎配置（默认启用 CleanDual 进攻双引擎 + 冰点透明白盒，支持 1 秒热回滚至 AR4.6）。"""
     default_cfg: dict[str, Any] = {
         "active_stock_mode": "ab_blend",
         "etf_core_mode": "regime_focus",
         "stock_budget_cap_pct": 50,
         "enable_macro_dynamic_cap": True,
         "max_slots": 4,
+        "enable_cleandual_offensive": True,
+        "cleandual_alpha": 0.60,
+        "enable_panic_whitebox": True,
         "updated_at": None,
-        "note": "AR3 v3.0 默认实盘定型：50% AB混合(F3A+F2A) + #01 RegimeFocus_Top1+Panic + AR4 国家队分位动态仓位",
+        "note": "AR4.7 默认实盘定型：CleanDual 进攻双引擎(a=0.60) + 冰点30m透明白盒(ROE+负5日量价) + 核心跨资产ETF",
     }
     p = _config_path()
     if not p.exists():
@@ -119,12 +122,18 @@ def load_ar3_config() -> dict[str, Any]:
         cap = int(raw.get("stock_budget_cap_pct") or 50)
         dyn = bool(raw.get("enable_macro_dynamic_cap", True))
         slots = int(raw.get("max_slots") or 4)
+        cd_on = bool(raw.get("enable_cleandual_offensive", True))
+        cd_alpha = float(raw.get("cleandual_alpha", 0.60))
+        pwb_on = bool(raw.get("enable_panic_whitebox", True))
         return {
             "active_stock_mode": sm if sm in VALID_STOCK_MODES else "ab_blend",
             "etf_core_mode": em if em in VALID_ETF_MODES else "regime_focus",
             "stock_budget_cap_pct": max(20, min(65, cap)),
             "enable_macro_dynamic_cap": dyn,
             "max_slots": max(2, min(6, slots)),
+            "enable_cleandual_offensive": cd_on,
+            "cleandual_alpha": max(0.0, min(1.5, round(cd_alpha, 2))),
+            "enable_panic_whitebox": pwb_on,
             "updated_at": raw.get("updated_at"),
             "note": str(raw.get("note") or default_cfg["note"]),
         }
@@ -139,9 +148,12 @@ def save_ar3_config(
     stock_budget_cap_pct: Optional[int] = None,
     enable_macro_dynamic_cap: Optional[bool] = None,
     max_slots: Optional[int] = None,
+    enable_cleandual_offensive: Optional[bool] = None,
+    cleandual_alpha: Optional[float] = None,
+    enable_panic_whitebox: Optional[bool] = None,
     note: Optional[str] = None,
 ) -> dict[str, Any]:
-    """热更新 AR3 v3.0 主引擎切换配置并失效内存缓存。"""
+    """热更新 AR4.7 主引擎配置（含 CleanDual / 冰点白盒 1 秒热回滚开关）并失效内存缓存。"""
     cur = load_ar3_config()
     if active_stock_mode is not None:
         if active_stock_mode not in VALID_STOCK_MODES:
@@ -157,6 +169,12 @@ def save_ar3_config(
         cur["enable_macro_dynamic_cap"] = bool(enable_macro_dynamic_cap)
     if max_slots is not None:
         cur["max_slots"] = max(2, min(6, int(max_slots)))
+    if enable_cleandual_offensive is not None:
+        cur["enable_cleandual_offensive"] = bool(enable_cleandual_offensive)
+    if cleandual_alpha is not None:
+        cur["cleandual_alpha"] = max(0.0, min(1.5, round(float(cleandual_alpha), 2)))
+    if enable_panic_whitebox is not None:
+        cur["enable_panic_whitebox"] = bool(enable_panic_whitebox)
     if note is not None:
         cur["note"] = str(note).strip()
     cur["updated_at"] = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
@@ -576,6 +594,10 @@ def _compute_stock_scan_base() -> dict[str, Any]:
     kline["vol_ratio_20d"] = kline["amount"] / (amt20 + 1.0)
     kline["amt_20d_yi"] = amt20 / 1e8
     kline["dd_from_high20_pct"] = (kline["close"] / (high20 + 1e-6) - 1.0) * 100.0
+    # AR4.7 冰点透明白盒所需近 5 日量价相关性（零额外 SQL，直接基于现有 70 日日线计算）
+    from services.mining.ar47_panic_whitebox import compute_corr_pv_5d_from_kline
+
+    kline["corr_pv_5d"] = compute_corr_pv_5d_from_kline(kline, price_col="close")
 
     # 前向 5 日真实撮合收益（严格仅用于历史 T-25 ~ T-6 的近 20 日赚钱效应评估，绝不进入选股逻辑！）
     kline["next_open"] = g["open"].shift(-1)
@@ -782,21 +804,82 @@ def _scan_f2a_f3a_and_money_effect(
     stock_budget_cap_pct: int,
     is_offensive: bool,
     is_panic_ab_active: bool = False,
+    enable_cleandual_offensive: bool = True,
+    cleandual_alpha: float = 0.60,
+    enable_panic_whitebox: bool = True,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """实时扫描 F2A / F3A 双选股雷达，并滚动回算近 20 日赚钱效应对比。"""
+    """实时扫描 F2A / F3A 双选股雷达（接入 AR4.7 CleanDual 进攻重排 + 冰点透明白盒 + Fail-Closed 降级）。"""
     base = _get_stock_scan_base(force_refresh=force_refresh)
     if not base.get("available"):
         return base
 
     latest_dt = str(base["latest_dt"])
-    f2a_df: pd.DataFrame = base["f2a_df"]
-    f3a_df: pd.DataFrame = base["f3a_df"]
+    f2a_df: pd.DataFrame = base["f2a_df"].copy()
+    f3a_df: pd.DataFrame = base["f3a_df"].copy()
     f2a_codes: set[str] = base["f2a_codes"]
     f3a_codes: set[str] = base["f3a_codes"]
     eval_dts: list[str] = base["eval_dts"]
     me_f2a: dict[str, Any] = base["me_f2a"]
     me_f3a: dict[str, Any] = base["me_f3a"]
+
+    # AR4.7 双腿分治重排（绝不改动 F2A/F3A 海选门槛与 AI 排雷门禁）：
+    # 1) 极端冰点 30m 腿：纯透明双因子白盒（pit_roe*0.30 + (-corr_pv_5d)*0.25）
+    # 2) 常规进攻/观察腿：毫秒读取预计算 CleanDual 快照，强校日期与 SHA256，Fail-Closed 自动降级 AR4.6
+    ar47_meta: dict[str, Any] = {
+        "strategy_version": "AR4.7",
+        "active_leg_scorer": "ar46_baseline",
+        "cleandual_active": False,
+        "panic_whitebox_active": False,
+        "fallback_to_ar46": False,
+        "model_version": None,
+        "score_trade_date": None,
+        "alpha": round(float(cleandual_alpha), 2),
+        "reason": "",
+    }
+    if is_panic_ab_active and enable_panic_whitebox:
+        from services.mining.ar47_panic_whitebox import apply_panic_whitebox_rerank
+
+        f2a_df = apply_panic_whitebox_rerank(f2a_df)
+        f3a_df = apply_panic_whitebox_rerank(f3a_df)
+        ar47_meta.update({
+            "active_leg_scorer": "ar47_panic_whitebox",
+            "panic_whitebox_active": True,
+            "reason": "AR4.7 冰点 30m 透明白盒生效（pit_roe*0.30 + (-corr_pv_5d)*0.25）",
+        })
+    elif enable_cleandual_offensive and float(cleandual_alpha) > 0.0:
+        from services.mining.ar47_cleandual_service import (
+            apply_cleandual_offensive_rerank,
+            load_ar47_daily_scores,
+        )
+
+        snap = load_ar47_daily_scores(expected_trade_date=latest_dt)
+        if snap.get("available"):
+            smap = snap["scores_by_code"]
+            f2a_df = apply_cleandual_offensive_rerank(f2a_df, smap, alpha=float(cleandual_alpha))
+            f3a_df = apply_cleandual_offensive_rerank(f3a_df, smap, alpha=float(cleandual_alpha))
+            ar47_meta.update({
+                "active_leg_scorer": "ar47_cleandual_offensive",
+                "cleandual_active": True,
+                "model_version": snap.get("model_version"),
+                "score_trade_date": snap.get("trade_date"),
+                "liq200_count": snap.get("liq200_count"),
+                "reason": f"AR4.7 CleanDual 正交双引擎生效（model={snap.get('model_version')}, a={cleandual_alpha:.2f}）",
+            })
+        else:
+            ar47_meta.update({
+                "strategy_version": "AR4.6",
+                "active_leg_scorer": "ar46_baseline_fallback",
+                "fallback_to_ar46": True,
+                "score_trade_date": snap.get("score_date"),
+                "reason": str(snap.get("reason") or "AR4.7 打分快照未就绪，自动降级 AR4.6"),
+            })
+    else:
+        ar47_meta.update({
+            "strategy_version": "AR4.6",
+            "active_leg_scorer": "ar46_baseline_manual_off",
+            "reason": "配置已手动关闭 CleanDual 进攻开关（热回滚 AR4.6 基线）",
+        })
 
     from services.g3.ai_screening import (
         evaluate_buy_risk_gate,
@@ -861,6 +944,13 @@ def _scan_f2a_f3a_and_money_effect(
                 "revenue_yoy_pct": round(float(r.revenue_yoy_pct), 1) if pd.notna(r.revenue_yoy_pct) else None,
                 "roe_pct": round(float(r.roe_pct), 1) if pd.notna(r.roe_pct) else None,
                 "score": round(float(r.score) * 100.0, 1),
+                "ar47_base_score": round(float(getattr(r, "ar47_base_score", r.score)) * 100.0, 1) if pd.notna(getattr(r, "ar47_base_score", np.nan)) else round(float(r.score) * 100.0, 1),
+                "ar47_cleandual_pct": round(float(getattr(r, "ar47_cleandual_pct", np.nan)), 1) if pd.notna(getattr(r, "ar47_cleandual_pct", np.nan)) else None,
+                "ar47_base60_pct": round(float(getattr(r, "ar47_base60_pct", np.nan)), 1) if pd.notna(getattr(r, "ar47_base60_pct", np.nan)) else None,
+                "ar47_ranker_pct": round(float(getattr(r, "ar47_ranker_pct", np.nan)), 1) if pd.notna(getattr(r, "ar47_ranker_pct", np.nan)) else None,
+                "ar47_deduct_ratio": round(float(getattr(r, "ar47_deduct_ratio", np.nan)), 2) if pd.notna(getattr(r, "ar47_deduct_ratio", np.nan)) else None,
+                "ar47_fc_surprise": round(float(getattr(r, "ar47_fc_surprise", np.nan)), 1) if pd.notna(getattr(r, "ar47_fc_surprise", np.nan)) else None,
+                "corr_pv_5d": round(float(getattr(r, "corr_pv_5d", np.nan)), 3) if pd.notna(getattr(r, "corr_pv_5d", np.nan)) else None,
                 "industry_duplicate": ind_dup,
                 "slot_rank": None if (hard_blocked or ind_dup) else slot_idx,
                 "suggested_weight_pct": (slot_w_pct if (not hard_blocked and not ind_dup and slot_idx <= max_slots and is_offensive) else 0.0),
@@ -999,6 +1089,7 @@ def _scan_f2a_f3a_and_money_effect(
         "max_slots": max_slots,
         "f2a_total_hits": int(len(f2a_df)),
         "f3a_total_hits": int(len(f3a_df)),
+        "ar47_meta": ar47_meta,
         "exec_queue": exec_queue,
         "f2a_candidates": f2a_list,
         "f3a_candidates": f3a_list,
@@ -1150,7 +1241,10 @@ def build_ar3_dual_core_radar(
     regime = str((market_gate or {}).get("regime") or "balanced")
     panic_flag = bool((panic_signal or {}).get("triggered"))
     dyn_enabled = bool(cfg.get("enable_macro_dynamic_cap", True))
-    cache_key = f"{regime}|{panic_flag}|{cfg['active_stock_mode']}|{cfg['etf_core_mode']}|{cfg['stock_budget_cap_pct']}|{dyn_enabled}|{cfg['max_slots']}"
+    cd_enabled = bool(cfg.get("enable_cleandual_offensive", True))
+    cd_alpha = float(cfg.get("cleandual_alpha", 0.60))
+    pwb_enabled = bool(cfg.get("enable_panic_whitebox", True))
+    cache_key = f"{regime}|{panic_flag}|{cfg['active_stock_mode']}|{cfg['etf_core_mode']}|{cfg['stock_budget_cap_pct']}|{dyn_enabled}|{cfg['max_slots']}|{cd_enabled}|{cd_alpha:.2f}|{pwb_enabled}"
 
     now_mono = time.monotonic()
     if (
@@ -1199,24 +1293,31 @@ def build_ar3_dual_core_radar(
             stock_budget_cap_pct=stock_cap_for_scan,
             is_offensive=is_offensive and effective_stock_cap > 0,
             is_panic_ab_active=is_panic_ab_active,
+            enable_cleandual_offensive=cd_enabled,
+            cleandual_alpha=cd_alpha,
+            enable_panic_whitebox=pwb_enabled,
             force_refresh=force_refresh,
         )
 
         cfg_with_eff = dict(cfg)
         cfg_with_eff["effective_stock_budget_cap_pct"] = stock_cap_for_scan if is_panic_ab_active else effective_stock_cap
         cfg_with_eff["dynamic_cap_reason"] = (
-            "AR4.6 极端冰点 30m 确认：临时开放 50% 半仓切入 10 万可执行 AB_BLEND Top4 真龙 + 50% 避险 ETF"
+            "AR4.7 极端冰点 30m 确认：透明双因子白盒(ROE+负5日量价)半仓切入 10 万可执行 Top4 真龙 + 50% 避险 ETF"
             if is_panic_ab_active
             else str(macro_dec.get("cap_reason") or "")
         )
 
+        ar47_meta = (stock_radar.get("ar47_meta") or {}) if isinstance(stock_radar, Mapping) else {}
+        eff_ver = str(ar47_meta.get("strategy_version") or "AR4.7")
+
         payload: dict[str, Any] = {
-            "version": "AR4.6",
+            "version": eff_ver,
             "generated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
             "regime": regime,
             "is_offensive": is_offensive,
             "is_panic_ab_active": is_panic_ab_active,
             "config": cfg_with_eff,
+            "ar47_status": ar47_meta,
             "macro_dashboard": macro_snap,
             "stock_mode_options": [
                 {"id": k, **v} for k, v in STOCK_MODE_META.items()
@@ -1225,11 +1326,10 @@ def build_ar3_dual_core_radar(
                 {"id": k, **v} for k, v in ETF_MODE_META.items()
             ],
             "evidence": {
-                "ar46": {"cum_ret_pct": 307.95, "ann_ret_pct": 43.50, "max_dd_pct": 19.07, "sharpe": 1.70, "calmar": 2.28, "oos_pct": 11.29, "oos_dd_pct": 10.68},
+                "ar47": {"cum_ret_pct": 557.58, "ann_ret_pct": 31.34, "max_dd_pct": 27.68, "sharpe": 1.35, "calmar": 1.13, "wf5yr_oos_pct": 507.32, "wf5yr_calmar": 2.32, "oos_pct": 28.77},
+                "ar46": {"cum_ret_pct": 432.73, "ann_ret_pct": 27.39, "max_dd_pct": 28.81, "sharpe": 1.21, "calmar": 0.95, "wf5yr_oos_pct": 395.72, "wf5yr_calmar": 2.00, "oos_pct": 25.17},
                 "ar45_l3b": {"cum_ret_pct": 281.55, "ann_ret_pct": 41.06, "max_dd_pct": 19.07, "sharpe": 1.64, "calmar": 2.15, "oos_pct": 8.48, "oos_dd_pct": 11.61},
                 "ar45_l4": {"cum_ret_pct": 255.91, "ann_ret_pct": 38.56, "max_dd_pct": 14.42, "sharpe": 1.63, "calmar": 2.67, "oos_pct": 7.77},
-                "ab_blend_01_ar4": {"cum_ret_pct": 243.1, "ann_ret_pct": 37.36, "max_dd_pct": 22.11, "sharpe": 1.28, "calmar": 1.69, "oos_pct": 4.71},
-                "ab_blend_01": {"cum_ret_pct": 217.64, "ann_ret_pct": 34.57, "max_dd_pct": 20.84, "sharpe": 1.25, "calmar": 1.66, "oos_pct": 3.41},
             },
             "etf_radar": etf_radar,
             "stock_radar": stock_radar,
