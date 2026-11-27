@@ -984,7 +984,10 @@ def run_acct1_advisor(
             f"{'卖出' if o['side'] == 'SELL' else '买入'} {o['name']}({o['code']}) {o['shares']}股 @ ¥{o['price']}"
             for o in executable_orders
         ]
-        # 提取 acct2 副号（方案 A：AR4.6 纯 ETF 镜像，零个股）实盘现状与规则，同步纳入规则快照与 AI 播报上下文
+        # 提取 acct2 副号（方案 A：AR4.7 纯 ETF 镜像，零个股）实盘现状与规则，同步纳入规则快照与 AI 播报上下文
+        ar47_meta = ((radar.get("stock_radar") or {}).get("ar47_meta") or {}) if isinstance(radar, Mapping) else {}
+        strat_ver = str(ar47_meta.get("strategy_version") or "AR4.7")
+        ar47_leg_desc = str(ar47_meta.get("reason") or ("AR4.7 冰点透明白盒 / CleanDual 双核" if not ar47_meta.get("fallback_to_ar46") else "AR4.7 已触发降级回退 AR4.6"))
         acct2_info: dict[str, Any] = {}
         acct2_line = ""
         try:
@@ -1009,15 +1012,16 @@ def run_acct1_advisor(
                 mv2 = float(f2.get("market_value") or max(0.0, ta2 - av2))
                 pos2 = round((mv2 / ta2) * 100.0, 1) if ta2 > 0 else 0.0
                 if is_offensive:
-                    a2_mode_hint = "主升进攻期跟随 AR4.6 宽基动量 Top2 ETF（159915/512100/510300/510500），零个股"
+                    a2_mode_hint = f"主升进攻期跟随 {strat_ver} 宽基动量 Top2 ETF（159915/512100/510300/510500），零个股且须站稳 MA20"
                 elif panic_active or panic_triggered:
-                    a2_mode_hint = "零个股，严禁追高宽基半场，非首启时段回归 AR4.6 防守 ETF 轮动（尾盘可择机 511260 泊车）"
+                    a2_mode_hint = f"零个股，严禁追高宽基半场，非首启时段回归 {strat_ver} 防守 ETF 轮动（买入前须校验实时价 >= MA20）"
                 else:
-                    a2_mode_hint = "100% 跟随 AR4.6 防守 ETF 5日轮动（511260/512890/518880/513100），零个股"
+                    a2_mode_hint = f"100% 跟随 {strat_ver} 防守 ETF 5日轮动（511260/512890/518880/513100），零个股且买入前须校验实时价 >= MA20"
                 h2_brief = "、".join(f"{h.get('name') or h.get('code')}({h.get('code')})" for h in h2[:3]) if h2 else "空仓待命"
                 acct2_info = {
                     "account_id": "acct2",
                     "label": str(acct2_raw.get("label") or acct2_policy.get("label") or "广发证券-王*美"),
+                    "strategy_version": strat_ver,
                     "strategy_mode": str(acct2_policy.get("strategy_mode") or "AR4.6_ETF_ONLY_MIRROR"),
                     "total_assets": round(ta2, 2),
                     "available_cash": round(av2, 2),
@@ -1027,7 +1031,7 @@ def run_acct1_advisor(
                     "rules": acct2_policy.get("rules") or {},
                 }
                 acct2_line = (
-                    f"• acct2 副号（方案A·AR4.6纯ETF镜像）：总资产 ¥{ta2:,.0f}｜可用现金 ¥{av2:,.0f}｜仓位 {pos2}%（{h2_brief}；{a2_mode_hint}）"
+                    f"• acct2 副号（方案A·{strat_ver}纯ETF镜像）：总资产 ¥{ta2:,.0f}｜可用现金 ¥{av2:,.0f}｜仓位 {pos2}%（{h2_brief}；{a2_mode_hint}）"
                 )
         except Exception:  # noqa: BLE001
             acct2_info = {}
@@ -1035,7 +1039,7 @@ def run_acct1_advisor(
 
         b_txt = f"{breadth_pct:.2f}%" if breadth_pct is not None else "—"
         if is_offensive:
-            gate_desc = "进攻期放行个股"
+            gate_desc = "进攻期放行个股（CleanDual 模型排序）"
             headline_tag = plan["regime_label"]
         elif panic_active:
             held_d = int(panic_camp.get("held_days") or 0)
@@ -1045,7 +1049,7 @@ def run_acct1_advisor(
             gate_desc = f"冰点战役 T+{held_d}/{max_d} 活跃（50% 冰点真龙 + 50% 防守底仓{cd_txt}）"
             headline_tag = f"冰点战役 T+{held_d}/{max_d}"
         elif panic_triggered:
-            gate_desc = "冰点 30m 反抽触发（放行 50% 冰点真龙 + 50% 防守底仓）"
+            gate_desc = "冰点 30m 反抽触发（透明双因子白盒放行 50% 冰点真龙 + 50% 防守底仓）"
             headline_tag = "冰点 30m 触发"
         else:
             gate_desc = "非进攻期个股硬锁 0%"
@@ -1057,7 +1061,7 @@ def run_acct1_advisor(
         )
         body_lines = [
             f"• 大盘与门禁：{plan['regime_label']}（全市场站上 MA20 宽度 {b_txt}，{gate_desc}）",
-            f"• AR4.6 目标组合：{target_summary}",
+            f"• {strat_ver} 目标组合：{target_summary}",
             f"• acct1 账户现状：总资产 ¥{float(acct['total_assets']):,.0f}｜可用现金 ¥{float(acct['available_cash']):,.0f}｜仓位 {acct.get('position_pct', '—')}%",
             *([acct2_line] if acct2_line else []),
             f"• 本轮可执行指令：{'；'.join(order_briefs) if order_briefs else '无新增可执行单（等待盘口/门禁触发）'}",
@@ -1067,13 +1071,15 @@ def run_acct1_advisor(
             risk_flags.append("极端冰点区（禁止早盘地板割肉）")
         if panic_active:
             risk_flags.append(f"冰点战役 T+{int(panic_camp.get('held_days') or 0)}/{int(panic_camp.get('max_hold_days') or 5)}（B档追踪止盈/硬止损托管中）")
+        if ar47_meta.get("fallback_to_ar46"):
+            risk_flags.append("AR4.7 触发自动降级回退 AR4.6（请检查 CleanDual 快照）")
         append_intraday_broadcast(
             {
                 "id": f"rule_{now.strftime('%Y%m%d_%H%M%S')}",
                 "ts": now_str,
                 "slot": now.strftime("%Y-%m-%d %H:%M"),
                 "channel": "rule_snapshot",
-                "channel_label": "10分钟规则引擎快照",
+                "channel_label": f"10分钟规则引擎快照({strat_ver})",
                 "decision": "action" if executable_orders else "advisory",
                 "regime": plan["regime"],
                 "regime_label": headline_tag,
@@ -1095,15 +1101,15 @@ def run_acct1_advisor(
                 ai_online, _ = is_session_online()
                 if ai_online:
                     acct2_prompt_seg = (
-                        f"acct2副号（方案A·AR4.6纯ETF镜像，零个股）：总资产 ¥{acct2_info['total_assets']:,.0f}、"
+                        f"acct2副号（方案A·{strat_ver}纯ETF镜像，零个股）：总资产 ¥{acct2_info['total_assets']:,.0f}、"
                         f"可用现金 ¥{acct2_info['available_cash']:,.0f}、仓位 {acct2_info['position_pct']}%（{acct2_info['holdings_brief']}，{acct2_info['guidance']}），"
                         if acct2_info
                         else ""
                     )
                     ai_prompt = (
-                        f"【10分钟双账号盘面播报（仅展示在 /g3/ai-live，无风控触发禁止推微信）】"
-                        f"请基于 {now_str} 实时数据（大盘：{plan['regime_label']}｜状态：{gate_desc}，宽度：{b_txt}，"
-                        f"AR4.6完整目标：{target_summary}，"
+                        f"【10分钟双账号盘面播报（现役策略 {strat_ver}，仅展示在 /g3/ai-live，无风控触发禁止推微信）】"
+                        f"请基于 {now_str} 实时数据（策略引擎：{ar47_leg_desc}；大盘：{plan['regime_label']}｜状态：{gate_desc}，宽度：{b_txt}，"
+                        f"{strat_ver}完整目标：{target_summary}，"
                         f"acct1可用现金 ¥{float(acct['available_cash']):,.0f}，{acct2_prompt_seg}"
                         f"本轮待执行单：{len(executable_orders)} 笔），"
                         "给出 1 句核心盘面定调（写进 summary）+ 3~4 条简明双账号(acct1+acct2)盘面/资金/风控纪律要点（写进 answer）。"
@@ -1113,6 +1119,8 @@ def run_acct1_advisor(
                         prompt=ai_prompt,
                         context={
                             "ts": now_str,
+                            "strategy_version": strat_ver,
+                            "ar47_meta": ar47_meta,
                             "regime": plan["regime"],
                             "regime_label": plan["regime_label"],
                             "gate_desc": gate_desc,
