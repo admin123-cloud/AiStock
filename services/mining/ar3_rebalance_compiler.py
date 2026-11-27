@@ -395,11 +395,26 @@ def compile_ar3_rebalance_plan(
     stock_radar = radar.get("stock_radar") or {}
     regime = str(radar.get("regime") or market_gate.get("regime") or "defensive")
     is_offensive = bool(radar.get("is_offensive"))
-    is_panic_ab_active = bool(stock_radar.get("is_panic_ab_active")) and not is_offensive
+    # 检测副号纯 ETF 镜像策略（如 acct2 方案 A：AR4.6_ETF_ONLY_MIRROR，硬锁零个股、100% 跟随 AR4.6 ETF 池）
+    is_etf_only_mirror = False
+    if acct["account_id"] == "acct2":
+        is_etf_only_mirror = True
+        try:
+            p2 = runtime_path("acct2_managed") / "ar46_etf_policy.json"
+            if p2.is_file():
+                p2_doc = json.loads(p2.read_text(encoding="utf-8-sig"))
+                if isinstance(p2_doc, dict) and p2_doc.get("strategy_mode"):
+                    is_etf_only_mirror = str(p2_doc.get("strategy_mode")) == "AR4.6_ETF_ONLY_MIRROR"
+        except Exception:
+            pass
+    is_panic_ab_active = bool(stock_radar.get("is_panic_ab_active")) and not is_offensive and not is_etf_only_mirror
     max_slots = int(cfg.get("max_slots") or 4)
     raw_eff_cap = cfg.get("effective_stock_budget_cap_pct")
     base_stock_cap = float(raw_eff_cap if raw_eff_cap is not None else (cfg.get("stock_budget_cap_pct") or 50))
-    stock_cap_pct = float(stock_radar.get("stock_budget_active_pct") or 50.0) if is_panic_ab_active else base_stock_cap
+    if is_etf_only_mirror:
+        stock_cap_pct = 0.0
+    else:
+        stock_cap_pct = float(stock_radar.get("stock_budget_active_pct") or 50.0) if is_panic_ab_active else base_stock_cap
     slot_w_pct = stock_cap_pct / max(1, max_slots)
 
     total_assets = float(acct["total_assets"])
