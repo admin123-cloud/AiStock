@@ -6,6 +6,7 @@ import { Button } from '@/components/catalyst/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/catalyst/table'
 import { EChart } from '@/components/EChart'
 import { Card, EmptyState, PageHeader, SectionTitle, StatCard } from '@/components/ui'
+import { AR47HistoricalTradesCard } from './AR47HistoricalTradesCard'
 import { getG3AR45Review, type G3AR45ReviewResponse } from '@/api/g3'
 
 const PERIOD_OPTIONS = [
@@ -461,6 +462,9 @@ export default function G3Review() {
           </div>
         </Card>
       )}
+
+      {/* AR4.7 / AR4.6 历史复盘逐笔交易明细（支持一键切换） */}
+      <AR47HistoricalTradesCard title="历史复盘 · AR4.7 / AR4.6 每笔交易详细信息（支持切换）" />
     </div>
   )
 }

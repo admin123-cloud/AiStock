@@ -3,6 +3,7 @@ import { Badge } from '@/components/catalyst/badge'
 import { Button } from '@/components/catalyst/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/catalyst/table'
 import { Card, PageHeader, SectionTitle, StatCard } from '@/components/ui'
+import { AR47HistoricalTradesCard } from './AR47HistoricalTradesCard'
 import {
   getG3BacktestReport,
   rebuildG3BacktestReport,
@@ -169,6 +170,7 @@ export default function G3Backtest() {
   const [report, setReport] = useState<G3HistoricalBacktestReport | null>(null)
   const [loading, setLoading] = useState(false)
   const [rebuilding, setRebuilding] = useState(false)
+  const [tradesReloadToken, setTradesReloadToken] = useState(0)
   const [error, setError] = useState('')
   const [msg, setMsg] = useState('')
 
@@ -197,6 +199,7 @@ export default function G3Backtest() {
     try {
       const res = await rebuildG3BacktestReport()
       setReport(res)
+      setTradesReloadToken((t) => t + 1)
       setMsg(`已完成全市场单账户零杠杆历史回测重算（更新于 ${res.generated_at}）`)
     } catch (e) {
       const err = e as { response?: { data?: { detail?: string } }; message?: string }
@@ -418,9 +421,15 @@ export default function G3Backtest() {
             </div>
           </Card>
 
-          {/* 4. 防未来函数与防回测幻觉 6 项硬核审计清单 */}
+          {/* 4. AR4.7 / AR4.6 历史回测逐笔交易明细（一键切换对照） */}
+          <AR47HistoricalTradesCard
+            title="4. AR4.7 / AR4.6 历史回测逐笔交易明细（支持一键切换对照）"
+            reloadToken={tradesReloadToken}
+          />
+
+          {/* 5. 防未来函数与防回测幻觉 6 项硬核审计清单 */}
           <Card className="border-amber-500/35 bg-zinc-950/70">
-            <SectionTitle title="4. 防未来函数与防回测幻觉 6 项代码级审计清单（绝不自欺欺人）" />
+            <SectionTitle title="5. 防未来函数与防回测幻觉 6 项代码级审计清单（绝不自欺欺人）" />
             <div className="mt-2 grid grid-cols-1 gap-3 lg:grid-cols-2">
               {report.anti_hallucination_audit.map((item) => (
                 <div

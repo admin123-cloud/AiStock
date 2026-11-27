@@ -199,6 +199,8 @@ def simulate_ar45_physical(
     max_hold_days: int = 60,
     rebal_every: int = 5,
     record_trace: bool = False,
+    record_trades: bool = False,
+    etf_name_map: dict[str, str] | None = None,
     panic_ab_sleeve_map: dict[str, dict[str, Any]] | None = None,
     panic_ab_weight: float = 0.50,
     custom_selector_fn: Callable[[pd.DataFrame], pd.DataFrame] | None = None,
@@ -311,6 +313,50 @@ def simulate_ar45_physical(
     nav_list: list[float] = [1.0]
     stock_trades = 0
     trace_rows: list[dict[str, Any]] = []
+    trade_ledger: list[dict[str, Any]] = []
+    # 记录逐笔附加元数据（零侵入 StockPos 数据结构）
+    stock_open_meta: dict[str, dict[str, Any]] = {}
+    etf_open_meta: dict[str, dict[str, Any]] = {}
+    _etf_names = etf_name_map or {}
+    _ASSET_CLS_LABEL = {
+        "cn_broad": "A股宽基ETF",
+        "cn_dividend": "A股红利ETF",
+        "gold": "黄金ETF",
+        "commodity": "商品ETF",
+        "overseas": "跨境QDII",
+        "bond": "利率债ETF",
+    }
+
+    def _close_etf_record(ec: str, exit_dt: str, exit_px: float, reason: str, *, status: str = "closed") -> None:
+        if not record_trades:
+            return
+        em = etf_open_meta.pop(ec, None)
+        if not em or em.get("avg_px", 0.0) <= 0:
+            return
+        ep = float(em["avg_px"])
+        net_ret = ((exit_px * (1.0 - ETF_ONE_WAY_COST)) / (ep * (1.0 + ETF_ONE_WAY_COST)) - 1.0) * 100.0 if status == "closed" else ((exit_px / (ep * (1.0 + ETF_ONE_WAY_COST))) - 1.0) * 100.0
+        pk_gain = (float(em.get("peak_px", ep)) / ep - 1.0) * 100.0
+        trade_ledger.append({
+            "leg": "cross_asset_etf",
+            "leg_label": "跨资产ETF轮动",
+            "code": ec.split(".")[0],
+            "ts_code": ec,
+            "name": _etf_names.get(ec, ec),
+            "industry": _ASSET_CLS_LABEL.get(code_to_class.get(ec, ""), "跨资产ETF"),
+            "entry_date": em["entry_date"],
+            "entry_time": "09:30",
+            "exit_date": exit_dt if status == "closed" else "持仓中",
+            "exit_time": "09:30" if status == "closed" else "—",
+            "days_held": max(1, int(em.get("days_held", 1))),
+            "entry_px": round(ep, 3),
+            "exit_px": round(float(exit_px), 3),
+            "ret_pct": round(net_ret, 2),
+            "peak_gain_pct": round(pk_gain, 2),
+            "weight_pct": round(float(em.get("weight_pct", 0.0)), 1),
+            "regime_at_entry": str(em.get("regime", "")),
+            "exit_reason": reason,
+            "status": status,
+        })
 
     for i in range(1, len(dates)):
         prev_dt = dates[i - 1]
@@ -385,7 +431,7 @@ def simulate_ar45_physical(
         slot_w = dyn_stock_cap / max(1, max_slots)
 
         # C1. 股票退出
-        to_sell_stocks: list[str] = []
+        to_sell_stocks: list[tuple[str, str]] = []
         for code, pos in stock_pos.items():
             px_t = px_lookup.get((code, dt))
             if px_t is None:
@@ -404,19 +450,52 @@ def simulate_ar45_physical(
                 else base_trail_pct
             )
             force_erp_exit = erp_active_exit and (dyn_stock_cap <= 0.0)
-            if (
-                pos.days_held >= max_hold_days
-                or ret_prev <= hard_stop_pct
-                or dd_peak <= -eff_trail
-                or reg_prev in ("defensive", "extreme_panic")
-                or force_erp_exit
-            ):
-                to_sell_stocks.append(code)
+            exit_reason = ""
+            if ret_prev <= hard_stop_pct:
+                exit_reason = f"硬止损({int(hard_stop_pct*100)}%)"
+            elif dd_peak <= -eff_trail:
+                exit_reason = f"峰值追踪止盈(-{int(eff_trail*100)}%)"
+            elif reg_prev in ("defensive", "extreme_panic"):
+                exit_reason = f"大盘切{reg_prev}清仓"
+            elif force_erp_exit:
+                exit_reason = "ERP<5%估值逃顶清仓"
+            elif pos.days_held >= max_hold_days:
+                exit_reason = f"满期{max_hold_days}日轮换"
+            if exit_reason:
+                to_sell_stocks.append((code, exit_reason))
 
-        for code in to_sell_stocks:
+        for code, exit_reason in to_sell_stocks:
             pos = stock_pos.pop(code)
             op = px_lookup[(code, dt)][0]
             cash += pos.shares * op * (1.0 - SELL_COST)
+            if record_trades:
+                om = stock_open_meta.pop(code, {})
+                net_ret = ((op * (1.0 - SELL_COST)) / (pos.entry_px * (1.0 + BUY_COST)) - 1.0) * 100.0
+                pk_gain = (pos.peak_close / pos.entry_px - 1.0) * 100.0
+                trade_ledger.append({
+                    "leg": "offensive_stock",
+                    "leg_label": "进攻期个股腿",
+                    "code": code.split(".")[0],
+                    "ts_code": code,
+                    "name": pos.name,
+                    "industry": pos.industry,
+                    "entry_date": pos.entry_date,
+                    "entry_time": "09:30",
+                    "exit_date": dt,
+                    "exit_time": "09:30",
+                    "signal_date": pos.signal_date,
+                    "days_held": max(1, int(pos.days_held)),
+                    "entry_px": round(float(pos.entry_px), 2),
+                    "exit_px": round(float(op), 2),
+                    "ret_pct": round(net_ret, 2),
+                    "peak_gain_pct": round(pk_gain, 2),
+                    "weight_pct": round(float(om.get("weight_pct", 0.0)), 1),
+                    "regime_at_entry": str(om.get("regime", "")),
+                    "notice_date": pos.notice_date,
+                    "pit_np_yoy": round(float(pos.pit_np_yoy), 1),
+                    "exit_reason": exit_reason,
+                    "status": "closed",
+                })
 
         cur_stock_val_open = sum(
             pos.shares * (px_lookup[(c, dt)][0] if (c, dt) in px_lookup and px_lookup[(c, dt)][0] > 0 else pos.last_close)
@@ -510,6 +589,11 @@ def simulate_ar45_physical(
                     last_close=op,
                 )
                 stock_trades += 1
+                if record_trades:
+                    stock_open_meta[code] = {
+                        "weight_pct": (spend / total_eq_open * 100.0) if total_eq_open > 0 else 0.0,
+                        "regime": reg_prev,
+                    }
         pending_stock_buys = []
 
         # C3. ETF 无缝配置
@@ -532,6 +616,7 @@ def simulate_ar45_physical(
                     cash += sell_sh * e_op * (1.0 - ETF_ONE_WAY_COST)
                     if etf_shares[ec] <= 1e-12:
                         del etf_shares[ec]
+                        _close_etf_record(ec, dt, e_op, f"ETF轮动调仓({reg_prev})")
             total_buy_need = 0.0
             buy_needs: dict[str, float] = {}
             for ec, w in etf_target_norm.items():
@@ -550,8 +635,26 @@ def simulate_ar45_physical(
                     spend = min(cash, bn * scale)
                     if spend <= 1e-9 or e_op <= 0:
                         continue
-                    etf_shares[ec] = etf_shares.get(ec, 0.0) + (spend * (1.0 - ETF_ONE_WAY_COST)) / e_op
+                    prev_sh = etf_shares.get(ec, 0.0)
+                    add_sh = (spend * (1.0 - ETF_ONE_WAY_COST)) / e_op
+                    etf_shares[ec] = prev_sh + add_sh
                     cash -= spend
+                    if record_trades:
+                        if ec not in etf_open_meta:
+                            etf_open_meta[ec] = {
+                                "entry_date": dt,
+                                "avg_px": e_op,
+                                "peak_px": e_op,
+                                "days_held": 0,
+                                "weight_pct": (spend / total_eq_open * 100.0) if total_eq_open > 0 else 0.0,
+                                "regime": reg_prev,
+                            }
+                        else:
+                            em = etf_open_meta[ec]
+                            tot_sh = prev_sh + add_sh
+                            if tot_sh > 0:
+                                em["avg_px"] = (prev_sh * em["avg_px"] + add_sh * e_op) / tot_sh
+                            em["weight_pct"] = max(em["weight_pct"], (etf_shares[ec] * e_op / total_eq_open * 100.0) if total_eq_open > 0 else 0.0)
 
         # D. 收盘市值
         if panic_active:
@@ -579,6 +682,14 @@ def simulate_ar45_physical(
             s_val_close += pos.shares * pos.last_close
 
         e_val_close = sum(sh * _etf_close(c) for c, sh in etf_shares.items() if sh > 1e-12)
+        if record_trades:
+            for ec in list(etf_shares.keys()):
+                if ec in etf_open_meta:
+                    em = etf_open_meta[ec]
+                    em["days_held"] = int(em.get("days_held", 0)) + 1
+                    cl_e = _etf_close(ec)
+                    if cl_e > float(em.get("peak_px", 0.0)):
+                        em["peak_px"] = cl_e
         total_eq_close = cash + s_val_close + e_val_close + panic_ab_val
         nav_list.append(total_eq_close)
 
@@ -621,8 +732,46 @@ def simulate_ar45_physical(
                         "pit_np_yoy": float(row.get("net_profit_yoy_pct") or 0.0),
                     })
 
+    if record_trades:
+        last_dt = dates[-1]
+        for code, pos in list(stock_pos.items()):
+            om = stock_open_meta.get(code, {})
+            net_ret = ((pos.last_close / (pos.entry_px * (1.0 + BUY_COST))) - 1.0) * 100.0
+            pk_gain = (pos.peak_close / pos.entry_px - 1.0) * 100.0
+            trade_ledger.append({
+                "leg": "offensive_stock",
+                "leg_label": "进攻期个股腿",
+                "code": code.split(".")[0],
+                "ts_code": code,
+                "name": pos.name,
+                "industry": pos.industry,
+                "entry_date": pos.entry_date,
+                "entry_time": "09:30",
+                "exit_date": "持仓中",
+                "exit_time": "—",
+                "signal_date": pos.signal_date,
+                "days_held": max(1, int(pos.days_held)),
+                "entry_px": round(float(pos.entry_px), 2),
+                "exit_px": round(float(pos.last_close), 2),
+                "ret_pct": round(net_ret, 2),
+                "peak_gain_pct": round(pk_gain, 2),
+                "weight_pct": round(float(om.get("weight_pct", 0.0)), 1),
+                "regime_at_entry": str(om.get("regime", "")),
+                "notice_date": pos.notice_date,
+                "pit_np_yoy": round(float(pos.pit_np_yoy), 1),
+                "exit_reason": f"期末持仓({last_dt})",
+                "status": "holding",
+            })
+        for ec in list(etf_shares.keys()):
+            cl_e = float(piv_c.loc[last_dt, ec]) if (last_dt in piv_c.index and ec in piv_c.columns and pd.notna(piv_c.loc[last_dt, ec])) else 0.0
+            if cl_e > 0:
+                _close_etf_record(ec, last_dt, cl_e, f"期末持仓({last_dt})", status="holding")
+
     nav = pd.Series(nav_list, index=dates, dtype=float)
-    return nav, {"name": name, "stock_trades": stock_trades, "panic_ab_triggers": panic_ab_triggers, "trace": trace_rows}
+    meta_out: dict[str, Any] = {"name": name, "stock_trades": stock_trades, "panic_ab_triggers": panic_ab_triggers, "trace": trace_rows}
+    if record_trades:
+        meta_out["trades"] = trade_ledger
+    return nav, meta_out
 
 
 def main() -> int:

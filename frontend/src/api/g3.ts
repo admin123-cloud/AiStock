@@ -1293,6 +1293,80 @@ export const getG3BacktestReport = () =>
 export const rebuildG3BacktestReport = () =>
   request.post<unknown, G3HistoricalBacktestReport>('/g3/mining/backtest-report/rebuild', {}, { timeout: 180000 })
 
+export interface G3BacktestTradeRow {
+  leg: 'offensive_stock' | 'panic_30m_stock' | 'cross_asset_etf' | string
+  leg_label: string
+  code: string
+  ts_code: string
+  name: string
+  industry: string
+  entry_date: string
+  entry_time?: string
+  exit_date: string
+  exit_time?: string
+  signal_date?: string
+  days_held: number
+  entry_px: number
+  exit_px: number
+  ret_pct: number
+  peak_gain_pct?: number
+  weight_pct?: number
+  regime_at_entry?: string
+  notice_date?: string
+  pit_np_yoy?: number
+  exit_reason: string
+  status: 'closed' | 'holding' | string
+}
+
+export interface G3BacktestTradeSummary {
+  total_trades: number
+  closed_trades: number
+  holding_trades: number
+  win_count: number
+  loss_count: number
+  win_rate_pct: number
+  avg_ret_pct: number
+  avg_win_pct: number
+  avg_loss_pct: number
+  profit_loss_ratio: number
+  avg_days_held: number
+  max_win_pct: number
+  max_loss_pct: number
+  by_leg?: Record<string, { count: number; win_rate_pct: number; avg_ret_pct: number }>
+}
+
+export interface G3BacktestTradesResponse {
+  available: boolean
+  error?: string
+  generated_at?: string
+  period?: { start: string; end: string; trade_days: number }
+  strategy: 'ar47' | 'ar46' | string
+  strategy_label?: string
+  strategies_meta: Record<string, { id: string; label: string; summary: G3BacktestTradeSummary }>
+  summary: G3BacktestTradeSummary
+  filtered_summary: G3BacktestTradeSummary
+  total: number
+  page: number
+  page_size: number
+  total_pages?: number
+  years: string[]
+  trades: G3BacktestTradeRow[]
+}
+
+export const getG3BacktestTrades = (params: {
+  strategy?: 'ar47' | 'ar46'
+  leg?: string
+  outcome?: string
+  year?: string
+  keyword?: string
+  page?: number
+  page_size?: number
+}) =>
+  request.get<unknown, G3BacktestTradesResponse>('/g3/mining/backtest-trades', {
+    params,
+    timeout: 30000,
+  })
+
 // ---------------------------------------------------------------------------
 // AR3 v3.0 终极双核实时雷达（50% AB混合 F3A+F2A + #01/#02 跨资产 ETF）
 // ---------------------------------------------------------------------------

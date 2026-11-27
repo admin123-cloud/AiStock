@@ -22,7 +22,10 @@ from services.mining.ar3_rebalance_compiler import (
     format_ar3_plan_wechat_markdown,
     reconcile_ar3_shadow_ledger,
 )
-from services.mining.backtest_benchmark import build_ar1_historical_backtest_report
+from services.mining.backtest_benchmark import (
+    build_ar1_historical_backtest_report,
+    get_ar47_ar46_backtest_trades,
+)
 from services.mining.backtest_engine import RuleSpec
 from services.mining.contract_exporter import export_candidate_contract
 from services.mining.feature_store import MINING_FEATURE_META
@@ -297,6 +300,31 @@ def post_rebuild_mining_backtest_report() -> dict[str, Any]:
         return build_ar1_historical_backtest_report(force_rebuild=True)
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"重跑历史回测失败: {exc}") from exc
+
+
+@router.get("/backtest-trades")
+def get_ar47_ar46_historical_trades(
+    strategy: str = "ar47",
+    leg: str = "all",
+    outcome: str = "all",
+    year: str = "",
+    keyword: str = "",
+    page: int = 1,
+    page_size: int = 50,
+) -> dict[str, Any]:
+    """返回 AR4.7 / AR4.6 物理单账户历史回测逐笔交易明细（支持策略切换、策略腿/盈亏/年份/关键词筛选与分页）。"""
+    try:
+        return get_ar47_ar46_backtest_trades(
+            strategy=strategy,
+            leg=leg,
+            outcome=outcome,
+            year=year,
+            keyword=keyword,
+            page=page,
+            page_size=page_size,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"加载历史逐笔交易明细失败: {exc}") from exc
 
 
 def _resolve_live_gate_and_panic() -> tuple[dict[str, Any], dict[str, Any]]:

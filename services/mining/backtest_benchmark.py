@@ -98,6 +98,8 @@ def _build_ar46_panic_30m_sleeve_map(
     *,
     max_lot_yuan: float = 15000.0,
     max_slots: int = 4,
+    trade_records: list[dict[str, Any]] | None = None,
+    leg_label: str = "冰点30m真龙腿",
 ) -> dict[str, dict[str, Any]]:
     """基于 ClickHouse 真实 30m/15m 分钟线构建 AR4.6 极端冰点半仓 10万可执行 AB_BLEND（B档逐票止损+追踪）逐日净收益表。"""
     idx_codes = ("399006.SZ", "000852.SH")
@@ -182,7 +184,13 @@ def _build_ar46_panic_30m_sleeve_map(
             ab = sel_ab_fn(by_date_pit.get(dp, pd.DataFrame()))
             lst = []
             for r in ab.head(24).itertuples(index=False):
-                lst.append({"code": str(r.code), "ind": str(getattr(r, "industry", "other") or "other")})
+                lst.append({
+                    "code": str(r.code),
+                    "name": str(getattr(r, "name", r.code) or r.code),
+                    "ind": str(getattr(r, "industry", "other") or "other"),
+                    "notice_date": str(getattr(r, "pit_notice_date", "") or ""),
+                    "pit_np_yoy": float(getattr(r, "net_profit_yoy_pct", 0.0) or 0.0),
+                })
                 needed_codes.add(str(r.code))
             cands_ranked[dp] = lst
 
@@ -248,7 +256,20 @@ def _build_ar46_panic_30m_sleeve_map(
             lim_up = 19.5 if c.startswith(("300", "301", "688")) else 9.5
             if pc > 0 and (epx / pc - 1.0) * 100.0 >= lim_up:
                 continue
-            picked.append({"code": c, "entry_px": epx * (1.0 + BUY_COST), "peak_px": epx, "last_px": float(df_t0.iloc[-1]["close"]), "alive": True, "cash_val": 0.0})
+            picked.append({
+                "code": c,
+                "name": cand.get("name", c),
+                "ind": ind,
+                "notice_date": cand.get("notice_date", ""),
+                "pit_np_yoy": float(cand.get("pit_np_yoy") or 0.0),
+                "entry_raw_px": epx,
+                "entry_hm": str(rows_e.iloc[0]["hm"]),
+                "entry_px": epx * (1.0 + BUY_COST),
+                "peak_px": epx,
+                "last_px": float(df_t0.iloc[-1]["close"]),
+                "alive": True,
+                "cash_val": 0.0,
+            })
             used_inds.add(ind)
 
         if not picked:
@@ -267,7 +288,8 @@ def _build_ar46_panic_30m_sleeve_map(
             if idx_d >= len(dates):
                 break
             d = dates[idx_d]
-            is_last = (step == 5) or (breadth_map.get(dates[idx_d - 1], 0.0) >= 38.0) or (idx_d == len(dates) - 1)
+            breadth_recovered = breadth_map.get(dates[idx_d - 1], 0.0) >= 38.0
+            is_last = (step == 5) or breadth_recovered or (idx_d == len(dates) - 1)
             for p in picked:
                 if not p["alive"]:
                     continue
@@ -275,9 +297,37 @@ def _build_ar46_panic_30m_sleeve_map(
                 if df_d is None or df_d.empty:
                     continue
                 if is_last:
-                    ex_px = float(df_d.iloc[-1]["close"]) * (1.0 - SELL_COST)
+                    ex_raw = float(df_d.iloc[-1]["close"])
+                    p["peak_px"] = max(p["peak_px"], float(df_d["close"].max()), ex_raw)
+                    ex_px = ex_raw * (1.0 - SELL_COST)
                     p["cash_val"] = w_each * (ex_px / p["entry_px"])
                     p["alive"] = False
+                    if trade_records is not None:
+                        ex_reason = "宽度恢复≥38%退出" if breadth_recovered else ("T+5满期收盘退出" if step == 5 else f"期末收盘({d})")
+                        trade_records.append({
+                            "leg": "panic_30m_stock",
+                            "leg_label": leg_label,
+                            "code": p["code"].split(".")[0],
+                            "ts_code": p["code"],
+                            "name": p["name"],
+                            "industry": p["ind"],
+                            "entry_date": t0,
+                            "entry_time": p["entry_hm"],
+                            "exit_date": d,
+                            "exit_time": str(df_d.iloc[-1]["hm"]),
+                            "signal_date": dp,
+                            "days_held": step,
+                            "entry_px": round(float(p["entry_raw_px"]), 2),
+                            "exit_px": round(ex_raw, 2),
+                            "ret_pct": round((ex_px / p["entry_px"] - 1.0) * 100.0, 2),
+                            "peak_gain_pct": round((p["peak_px"] / p["entry_raw_px"] - 1.0) * 100.0, 2),
+                            "weight_pct": round(50.0 / len(picked), 1),
+                            "regime_at_entry": "extreme_panic",
+                            "notice_date": p["notice_date"],
+                            "pit_np_yoy": round(float(p["pit_np_yoy"]), 1),
+                            "exit_reason": ex_reason,
+                            "status": "closed",
+                        })
                     continue
                 # 逐 15m 监控 B 档风控（-6% 硬止损 / 浮盈>=+5% 后 -3.5% 追踪止盈）
                 n_b = len(df_d)
@@ -290,9 +340,36 @@ def _build_ar46_panic_30m_sleeve_map(
                     dd_pk = cl / p["peak_px"] - 1.0
                     if pnl <= -0.06 or (pk_g >= 0.05 and dd_pk <= -0.035):
                         ex_raw = float(df_d.iloc[k + 1]["open"]) if k + 1 < n_b else cl
+                        ex_hm = str(df_d.iloc[k + 1]["hm"]) if k + 1 < n_b else str(df_d.iloc[k]["hm"])
                         ex_px = ex_raw * (1.0 - SELL_COST)
                         p["cash_val"] = w_each * (ex_px / p["entry_px"])
                         p["alive"] = False
+                        if trade_records is not None:
+                            ex_reason = "B档硬止损(-6%)" if pnl <= -0.06 else "B档追踪止盈(+5%后-3.5%)"
+                            trade_records.append({
+                                "leg": "panic_30m_stock",
+                                "leg_label": leg_label,
+                                "code": p["code"].split(".")[0],
+                                "ts_code": p["code"],
+                                "name": p["name"],
+                                "industry": p["ind"],
+                                "entry_date": t0,
+                                "entry_time": p["entry_hm"],
+                                "exit_date": d,
+                                "exit_time": ex_hm,
+                                "signal_date": dp,
+                                "days_held": step,
+                                "entry_px": round(float(p["entry_raw_px"]), 2),
+                                "exit_px": round(ex_raw, 2),
+                                "ret_pct": round((ex_px / p["entry_px"] - 1.0) * 100.0, 2),
+                                "peak_gain_pct": round((p["peak_px"] / p["entry_raw_px"] - 1.0) * 100.0, 2),
+                                "weight_pct": round(50.0 / len(picked), 1),
+                                "regime_at_entry": "extreme_panic",
+                                "notice_date": p["notice_date"],
+                                "pit_np_yoy": round(float(p["pit_np_yoy"]), 1),
+                                "exit_reason": ex_reason,
+                                "status": "closed",
+                            })
                         break
                 if p["alive"]:
                     p["last_px"] = float(df_d.iloc[-1]["close"])
@@ -310,6 +387,68 @@ def _report_path() -> Path:
     d = runtime_path("mining_runs")
     d.mkdir(parents=True, exist_ok=True)
     return d / "ar1_historical_backtest_latest.json"
+
+
+def _trade_ledger_path() -> Path:
+    d = runtime_path("mining_runs")
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "ar47_ar46_trade_ledger_latest.json"
+
+
+def _summarize_trades(trades: list[dict[str, Any]]) -> dict[str, Any]:
+    """计算交易台账汇总统计（总笔数、胜率、盈亏比、均盈/均亏、平均持有天数、极值与三腿拆分）。"""
+    total = len(trades)
+    if total == 0:
+        return {
+            "total_trades": 0,
+            "closed_trades": 0,
+            "holding_trades": 0,
+            "win_count": 0,
+            "loss_count": 0,
+            "win_rate_pct": 0.0,
+            "avg_ret_pct": 0.0,
+            "avg_win_pct": 0.0,
+            "avg_loss_pct": 0.0,
+            "profit_loss_ratio": 0.0,
+            "avg_days_held": 0.0,
+            "max_win_pct": 0.0,
+            "max_loss_pct": 0.0,
+            "by_leg": {},
+        }
+    rets = [float(t.get("ret_pct") or 0.0) for t in trades]
+    wins = [r for r in rets if r > 0]
+    losses = [r for r in rets if r <= 0]
+    avg_w = float(np.mean(wins)) if wins else 0.0
+    avg_l = float(np.mean(losses)) if losses else 0.0
+    pl_ratio = round(abs(avg_w / avg_l), 2) if avg_l < -1e-6 else (99.0 if avg_w > 0 else 0.0)
+    by_leg: dict[str, dict[str, Any]] = {}
+    for leg_key in ("offensive_stock", "panic_30m_stock", "cross_asset_etf"):
+        sub = [t for t in trades if t.get("leg") == leg_key]
+        if not sub:
+            continue
+        s_rets = [float(t.get("ret_pct") or 0.0) for t in sub]
+        s_wins = [r for r in s_rets if r > 0]
+        by_leg[leg_key] = {
+            "count": len(sub),
+            "win_rate_pct": round(len(s_wins) / len(sub) * 100.0, 1),
+            "avg_ret_pct": round(float(np.mean(s_rets)), 2),
+        }
+    return {
+        "total_trades": total,
+        "closed_trades": sum(1 for t in trades if t.get("status") != "holding"),
+        "holding_trades": sum(1 for t in trades if t.get("status") == "holding"),
+        "win_count": len(wins),
+        "loss_count": len(losses),
+        "win_rate_pct": round(len(wins) / total * 100.0, 1),
+        "avg_ret_pct": round(float(np.mean(rets)), 2),
+        "avg_win_pct": round(avg_w, 2),
+        "avg_loss_pct": round(avg_l, 2),
+        "profit_loss_ratio": pl_ratio,
+        "avg_days_held": round(float(np.mean([float(t.get("days_held") or 1.0) for t in trades])), 1),
+        "max_win_pct": round(max(rets), 2),
+        "max_loss_pct": round(min(rets), 2),
+        "by_leg": by_leg,
+    }
 
 
 def _simulate_single_account_allweather(
@@ -635,7 +774,7 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
         )
         from services.mining.ar4_macro_service import _ch_query_df as _ar4_ch_query_df
 
-        piv_o, piv_c, code_to_class, _ = _load_etf_panels()
+        piv_o, piv_c, code_to_class, code_to_name = _load_etf_panels()
         ar3_etf01_nav, ar3_etf01_meta = simulate_cross_asset_strategy(
             day_df, piv_o, piv_c, code_to_class,
             mode="regime_focus", top_k=1, rebal_every=5, one_per_class=False, use_panic_overlay=True,
@@ -784,7 +923,15 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
 
                 # 7c. 升级前对照：AR4.6（AR4.5-L3b 底座 + 冰点 30m 半仓 10万可执行 AB_BLEND 4真龙 B档追踪）
                 breadth_map_ar46 = dict(zip(dates, day_df["market_above_ma20_pct"].fillna(50.0).tolist()))
-                panic_ab_sleeve = _build_ar46_panic_30m_sleeve_map(dates, breadth_map_ar46, by_date_pit, _sel_ab_blend)
+                ar46_panic_trades: list[dict[str, Any]] = []
+                panic_ab_sleeve = _build_ar46_panic_30m_sleeve_map(
+                    dates,
+                    breadth_map_ar46,
+                    by_date_pit,
+                    _sel_ab_blend,
+                    trade_records=ar46_panic_trades,
+                    leg_label="冰点30m真龙(AR4.6)",
+                )
                 ar46_nav, ar46_meta = simulate_ar45_physical(
                     day_df, sig_map, by_date_pit, px_lookup, div_lookup, piv_o, piv_c, code_to_class,
                     name="AR4.6 升级前基准",
@@ -793,12 +940,20 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                     etf_policy="def_ram_top2_invvol",
                     southbound_hk_filter=True,
                     southbound_hk_boost=0.25,
+                    record_trades=True,
+                    etf_name_map=code_to_name,
                     panic_ab_sleeve_map=panic_ab_sleeve if panic_ab_sleeve else None,
                     panic_ab_weight=0.50,
                 )
                 ar46_meta["max_gross_exposure_pct"] = 100.0
+                ar46_all_trades = sorted(
+                    list(ar46_meta.pop("trades", [])) + ar46_panic_trades,
+                    key=lambda x: (str(x.get("entry_date") or ""), str(x.get("entry_time") or ""), str(x.get("code") or "")),
+                    reverse=True,
+                )
 
                 # 7d. 现役冠军主策略：AR4.7（AR4.6 底座 + Purged Expanding WF CleanDual 进攻双引擎 α=0.60 + 冰点透明双因子白盒）
+                ar47_all_trades: list[dict[str, Any]] = []
                 wf_preds_path = artifacts_root() / "factor_mining" / "cache" / "phase2_wf_preds_7yr.parquet"
                 if wf_preds_path.is_file():
                     try:
@@ -905,8 +1060,14 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                                         seen_b.add(c)
                             return pd.concat(rows_b, ignore_index=True) if rows_b else a
 
+                        ar47_panic_trades: list[dict[str, Any]] = []
                         panic_ab_sleeve_ar47 = _build_ar46_panic_30m_sleeve_map(
-                            dates, breadth_map_ar46, by_date_pit, _sel_ab_ar47_panic
+                            dates,
+                            breadth_map_ar46,
+                            by_date_pit,
+                            _sel_ab_ar47_panic,
+                            trade_records=ar47_panic_trades,
+                            leg_label="冰点30m白盒真龙(AR4.7)",
                         )
                         ar47_nav, ar47_meta = simulate_ar45_physical(
                             day_df, sig_map, by_date_pit, px_lookup, div_lookup, piv_o, piv_c, code_to_class,
@@ -916,14 +1077,46 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                             etf_policy="def_ram_top2_invvol",
                             southbound_hk_filter=True,
                             southbound_hk_boost=0.25,
+                            record_trades=True,
+                            etf_name_map=code_to_name,
                             panic_ab_sleeve_map=panic_ab_sleeve_ar47 if panic_ab_sleeve_ar47 else panic_ab_sleeve,
                             panic_ab_weight=0.50,
                             custom_selector_fn=_sel_ab_ar47_offensive,
                         )
                         ar47_meta["max_gross_exposure_pct"] = 100.0
                         ar47_meta["wf_purged_verified"] = True
+                        ar47_all_trades = sorted(
+                            list(ar47_meta.pop("trades", [])) + ar47_panic_trades,
+                            key=lambda x: (str(x.get("entry_date") or ""), str(x.get("entry_time") or ""), str(x.get("code") or "")),
+                            reverse=True,
+                        )
                     except Exception:
                         ar47_nav = None
+
+                # 独立持久化 AR4.7 / AR4.6 逐笔交易台账，供历史复盘/回测页毫秒切换查询（绝不拖慢主回测报告）
+                try:
+                    ledger_doc = {
+                        "schema": "ar47_ar46_trade_ledger/1",
+                        "generated_at": datetime.now(BJ_TZ).isoformat(timespec="seconds"),
+                        "period": {"start": dates[0], "end": dates[-1], "trade_days": len(dates)},
+                        "strategies": {
+                            "ar47": {
+                                "id": "ar47",
+                                "label": "★ AR4.7 现役主策略（CleanDual 进攻 + 冰点透明白盒）",
+                                "summary": _summarize_trades(ar47_all_trades),
+                                "trades": ar47_all_trades,
+                            },
+                            "ar46": {
+                                "id": "ar46",
+                                "label": "AR4.6 升级前对照（AR4.5底座 + 冰点30m半仓AB真龙）",
+                                "summary": _summarize_trades(ar46_all_trades),
+                                "trades": ar46_all_trades,
+                            },
+                        },
+                    }
+                    _trade_ledger_path().write_text(json.dumps(ledger_doc, ensure_ascii=False), encoding="utf-8")
+                except Exception:
+                    pass
 
                 ar45_l4_nav, ar45_l4_meta = simulate_ar45_physical(
                     day_df, sig_map, by_date_pit, px_lookup, div_lookup, piv_o, piv_c, code_to_class,
@@ -1177,3 +1370,94 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
     }
     rp.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report
+
+
+def get_ar47_ar46_backtest_trades(
+    *,
+    strategy: str = "ar47",
+    leg: str = "all",
+    outcome: str = "all",
+    year: str = "",
+    keyword: str = "",
+    page: int = 1,
+    page_size: int = 50,
+) -> dict[str, Any]:
+    """毫秒读取 AR4.7 / AR4.6 物理回测逐笔交易台账，支持策略切换、策略腿/盈亏/年份/关键词筛选与分页。"""
+    strat = "ar46" if str(strategy or "").strip().lower() in ("ar46", "ar46_champion", "4.6") else "ar47"
+    lp = _trade_ledger_path()
+    if not lp.is_file():
+        return {
+            "available": False,
+            "strategy": strat,
+            "error": "尚未生成 AR4.7 / AR4.6 历史逐笔交易台账，请点击「重跑全量回测」生成。",
+            "strategies_meta": {},
+            "summary": _summarize_trades([]),
+            "filtered_summary": _summarize_trades([]),
+            "total": 0,
+            "page": 1,
+            "page_size": page_size,
+            "years": [],
+            "trades": [],
+        }
+
+    doc = json.loads(lp.read_text(encoding="utf-8"))
+    strats = doc.get("strategies") or {}
+    cur = strats.get(strat) or {}
+    all_trades: list[dict[str, Any]] = list(cur.get("trades") or [])
+
+    years = sorted({str(t.get("entry_date") or "")[:4] for t in all_trades if len(str(t.get("entry_date") or "")) >= 4}, reverse=True)
+
+    leg_clean = str(leg or "all").strip().lower()
+    out_clean = str(outcome or "all").strip().lower()
+    yr_clean = str(year or "").strip()
+    kw_clean = str(keyword or "").strip().lower()
+
+    filtered: list[dict[str, Any]] = []
+    for t in all_trades:
+        if leg_clean not in ("", "all") and str(t.get("leg") or "").lower() != leg_clean:
+            continue
+        r_val = float(t.get("ret_pct") or 0.0)
+        if out_clean == "win" and r_val <= 0:
+            continue
+        if out_clean == "loss" and r_val > 0:
+            continue
+        if yr_clean and yr_clean != "all" and not str(t.get("entry_date") or "").startswith(yr_clean):
+            continue
+        if kw_clean:
+            hay = f"{t.get('code','')} {t.get('name','')} {t.get('industry','')} {t.get('exit_reason','')}".lower()
+            if kw_clean not in hay:
+                continue
+        filtered.append(t)
+
+    p_size = max(10, min(200, int(page_size or 50)))
+    total = len(filtered)
+    total_pages = max(1, (total + p_size - 1) // p_size)
+    p_num = max(1, min(total_pages, int(page or 1)))
+    start = (p_num - 1) * p_size
+    page_items = filtered[start : start + p_size]
+
+    strategies_meta = {
+        k: {
+            "id": k,
+            "label": (v or {}).get("label") or k.upper(),
+            "summary": (v or {}).get("summary") or {},
+        }
+        for k, v in strats.items()
+    }
+
+    return {
+        "available": True,
+        "generated_at": doc.get("generated_at"),
+        "period": doc.get("period"),
+        "strategy": strat,
+        "strategy_label": cur.get("label") or strat.upper(),
+        "strategies_meta": strategies_meta,
+        "summary": cur.get("summary") or _summarize_trades(all_trades),
+        "filtered_summary": _summarize_trades(filtered),
+        "total": total,
+        "page": p_num,
+        "page_size": p_size,
+        "total_pages": total_pages,
+        "years": years,
+        "trades": page_items,
+    }
