@@ -180,6 +180,8 @@ def load_push_policy(base_dir: Optional[Path] = None) -> dict[str, Any]:
     raw = _load_json(_policy_path(base_dir))
     return {
         "pause_intraday_auto_push": bool(raw.get("pause_intraday_auto_push", False)),
+        "pause_premarket_auto_push": bool(raw.get("pause_premarket_auto_push", False)),
+        "pause_postclose_auto_push": bool(raw.get("pause_postclose_auto_push", False)),
         "pause_ar2_radar_broadcast": bool(raw.get("pause_ar2_radar_broadcast", False)),
         "reason": str(raw.get("reason") or ""),
         "updated_at": raw.get("updated_at"),
@@ -559,7 +561,12 @@ def run_acct1_advisor(
             *leg_lines,
             "- 复盘详情：打开 `/g3/review` 查看净值曲线与逐笔 Shadow 对账。",
         ])
-        notify_res = {"ok": True, "detail": "dry_run"} if dry_run else send_wechat_notification(title, body)
+        if dry_run:
+            notify_res = {"ok": True, "detail": "dry_run"}
+        elif suppress_wechat or bool(policy.get("pause_postclose_auto_push")):
+            notify_res = {"ok": True, "detail": "paused_by_policy"}
+        else:
+            notify_res = send_wechat_notification(title, body)
         return {
             "status": "ok",
             "mode": "eod",
@@ -648,7 +655,12 @@ def run_acct1_advisor(
             "- 盘中巡检：09:35~14:50 每 10 分钟实时校验盘口与 MA20，触发即推送单笔可执行指令。",
         ]
         body = "\n".join(body_lines)
-        notify_res = {"ok": True, "detail": "dry_run"} if dry_run else send_wechat_notification(title, body)
+        if dry_run:
+            notify_res = {"ok": True, "detail": "dry_run"}
+        elif suppress_wechat or bool(policy.get("pause_premarket_auto_push")):
+            notify_res = {"ok": True, "detail": "paused_by_policy"}
+        else:
+            notify_res = send_wechat_notification(title, body)
         return {
             "status": "ok",
             "mode": "premarket",

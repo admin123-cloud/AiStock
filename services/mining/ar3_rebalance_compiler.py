@@ -660,10 +660,44 @@ def compile_ar3_rebalance_plan(
     # 剩余全部预算（含股票未满槽闲置现金 + 非进攻期 100%）分配给跨资产 ETF 目标篮子
     etf_budget_pct = max(0.0, 100.0 - stock_used_pct)
     etf_targets = etf_radar.get("targets") or []
+    # 2026-11-27 冰点战役底仓防倒腾保护：
+    # 5 日冰点战役期间若非国债防守目标 ETF（如 512890 红利低波）仍在目标篮子内且未超配全额防守权重，
+    # 冻结其现有底仓权重，避免因个股临时占仓导致“今天割红利买国债、3天后战役结束又买回红利”的无意义换手。
+    frozen_etf_weights: dict[str, float] = {}
+    if panic_campaign.get("active") and not is_offensive and total_assets > 0 and len(etf_targets) >= 2:
+        rem_budget = etf_budget_pct
+        for item in etf_targets:
+            c6 = str(item["code"])
+            if c6 == "511260":
+                continue
+            h_e = holdings_by_code.get(c6)
+            if not h_e or h_e["shares"] <= 0:
+                continue
+            bw = float(item.get("basket_weight_pct") or 0.0) / 100.0
+            full_w_pct = bw * 100.0
+            prop_w_pct = etf_budget_pct * bw
+            e_px = float((holding_live_quotes.get(c6) or {}).get("price") or h_e["current_price"] or item.get("close") or 0.0)
+            cur_w_pct = (h_e["shares"] * e_px / total_assets * 100.0) if e_px > 0 else 0.0
+            if prop_w_pct < cur_w_pct <= full_w_pct + 5.0:
+                kept_e_w = round(min(rem_budget, cur_w_pct), 2)
+                frozen_etf_weights[c6] = kept_e_w
+                rem_budget = max(0.0, rem_budget - kept_e_w)
+
+    rem_etf_budget = max(0.0, etf_budget_pct - sum(frozen_etf_weights.values()))
+    rem_bw_sum = sum(
+        float(item.get("basket_weight_pct") or 0.0) / 100.0
+        for item in etf_targets
+        if str(item["code"]) not in frozen_etf_weights
+    )
     for item in etf_targets:
         c6 = str(item["code"])
         bw = float(item.get("basket_weight_pct") or 0.0) / 100.0
-        w_pct = round(etf_budget_pct * bw, 2)
+        if c6 in frozen_etf_weights:
+            w_pct = frozen_etf_weights[c6]
+        elif frozen_etf_weights and rem_bw_sum > 1e-9:
+            w_pct = round(rem_etf_budget * (bw / rem_bw_sum), 2)
+        else:
+            w_pct = round(etf_budget_pct * bw, 2)
         if w_pct <= 0.5:
             continue
         is_panic_etf = bool(etf_radar.get("panic_triggered")) and c6 in ("159915", "512100")
@@ -680,7 +714,11 @@ def compile_ar3_rebalance_plan(
             "ma20": float(item["ma20"]) if item.get("ma20") else None,
             "ma10": float(item["ma10"]) if item.get("ma10") else None,
             "stop_loss_price": stop_px,
-            "reason": str(item.get("reason") or "AR4.6 跨资产 ETF 轮动目标"),
+            "reason": (
+                "AR4.6 冰点战役期间冻结防守 ETF 现有底仓（防短期比例缩放无意义换手）"
+                if c6 in frozen_etf_weights
+                else str(item.get("reason") or "AR4.6 跨资产 ETF 轮动目标")
+            ),
             "source_label": str(item.get("asset_class_label") or "跨资产ETF"),
             "notice_date": None,
             "net_profit_yoy_pct": None,
