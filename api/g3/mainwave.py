@@ -33,6 +33,21 @@ class AiScreeningIngestRequest(BaseModel):
     items: list[AiScreeningItemIn] = Field(default_factory=list)
 
 
+class AiScreeningTriggerRequest(BaseModel):
+    codes: list[str] = Field(default_factory=list, description="可选指定代码；留空则自动扫描当前雷达全部待排雷标的")
+    auto_triggered: bool = Field(default=False, description="是否由进入基本面业绩列表自动触发")
+    force_rescreen: bool = Field(default=False, description="是否强制重排指定标的")
+
+
+def _invalidate_radar_after_screening() -> None:
+    try:
+        from services.mining.ar3_dual_core_live import invalidate_ar3_radar_cache
+
+        invalidate_ar3_radar_cache(clear_base=False)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 @router.get("/ai-screening")
 def get_g3_ai_screening(decision_date: Optional[str] = Query(default=None)) -> dict[str, Any]:
     """读取已落盘的 AI 候选股排雷与催化评分快照。"""
@@ -51,9 +66,32 @@ def post_g3_ai_screening_ingest(req: AiScreeningIngestRequest) -> dict[str, Any]
         summary_note=req.summary_note,
         agent_name=req.agent_name,
     )
+    _invalidate_radar_after_screening()
     return {
         "status": "ok",
         "decision_date": doc["decision_date"],
         "count": len(doc["items_by_code"]),
         "generated_at": doc["generated_at"],
     }
+
+
+@router.post("/ai-screening/trigger")
+def post_g3_ai_screening_trigger(req: AiScreeningTriggerRequest) -> dict[str, Any]:
+    """Scoped-write：一键排雷 / 进入基本面业绩列表时自动为待排雷（unknown）候选派发 AI Bus 深度排雷。"""
+    from api.g3.mining import _resolve_live_gate_and_panic
+    from services.mining.ar3_dual_core_live import build_ar3_dual_core_radar
+    from services.mining.ar47_cleandual_service import trigger_ar47_ai_screening
+
+    gate, panic = _resolve_live_gate_and_panic()
+    radar = build_ar3_dual_core_radar(
+        market_gate=gate,
+        panic_signal=panic,
+        force_refresh=False,
+        include_live_quotes=False,
+    )
+    return trigger_ar47_ai_screening(
+        radar=radar,
+        codes=req.codes,
+        auto_triggered=req.auto_triggered,
+        force_rescreen=req.force_rescreen,
+    )

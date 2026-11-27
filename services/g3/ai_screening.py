@@ -416,9 +416,10 @@ def save_agent_screening(
     summary_note: Optional[str] = None,
     agent_name: str = "antigravity_agent",
     merge_existing: bool = True,
+    carry_forward_days: int = 7,
     base_dir: Optional[Path] = None,
 ) -> dict[str, Any]:
-    """校验并落盘 Agent 产出的结构化排雷与催化评分结果（默认同日增量合并，不覆盖已有标的）。"""
+    """校验并落盘 Agent 产出的结构化排雷与催化评分结果（支持同日及近期有效档案增量合并）。"""
     d_str = _norm_date(decision_date)
     ymd = d_str.replace("-", "")
     now_iso = datetime.now(BJ_TZ).isoformat(timespec="seconds")
@@ -431,13 +432,28 @@ def save_agent_screening(
     existing_note: Optional[str] = None
     if merge_existing:
         existing = _read_json_safe(dated_path) or _read_json_safe(latest_path)
-        if existing and str(existing.get("decision_date") or "") == d_str:
-            existing_map = existing.get("items_by_code")
-            if isinstance(existing_map, Mapping):
-                for k, v in existing_map.items():
-                    if isinstance(v, Mapping):
-                        normalized_items[str(k)] = dict(v)
-            existing_note = existing.get("summary_note")
+        if isinstance(existing, Mapping):
+            existing_date = str(existing.get("decision_date") or "").strip()
+            can_merge = existing_date == d_str
+            if not can_merge and existing_date and carry_forward_days > 0:
+                try:
+                    d_cur = datetime.strptime(d_str, "%Y-%m-%d").date()
+                    d_prev = datetime.strptime(_norm_date(existing_date), "%Y-%m-%d").date()
+                    delta_days = (d_cur - d_prev).days
+                    can_merge = 0 <= delta_days <= int(carry_forward_days)
+                except ValueError:
+                    can_merge = False
+            if can_merge:
+                existing_map = existing.get("items_by_code")
+                if isinstance(existing_map, Mapping):
+                    for k, v in existing_map.items():
+                        if isinstance(v, Mapping):
+                            item_copy = dict(v)
+                            if existing_date and existing_date != d_str and not item_copy.get("carried_from_date"):
+                                item_copy["carried_from_date"] = existing_date
+                            normalized_items[str(k)] = item_copy
+                if existing_date == d_str:
+                    existing_note = existing.get("summary_note")
     for raw in items:
         if not isinstance(raw, Mapping):
             continue

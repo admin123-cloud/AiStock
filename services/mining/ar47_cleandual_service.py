@@ -972,57 +972,213 @@ def run_ar47_premarket_health_gate(
     return {"ok": False, "status": "degraded_to_ar46", "trade_date": expected_dt, "error": rerun.get("error")}
 
 
+def collect_unscreened_radar_candidates(
+    radar: Mapping[str, Any],
+    *,
+    codes: Optional[Sequence[str]] = None,
+    force_rescreen: bool = False,
+    limit: int = 25,
+) -> tuple[str, list[dict[str, Any]]]:
+    """从 AR4.7 双核雷达中提取待排雷（unknown）或指定复核的个股列表（按出现顺序去重）。"""
+    sr = radar.get("stock_radar") or {}
+    latest_dt = str(sr.get("latest_date") or datetime.now(BJ_TZ).strftime("%Y-%m-%d"))
+    filter_set = {
+        str(c or "").split(".")[0].strip().zfill(6)
+        for c in (codes or [])
+        if str(c or "").strip()
+    }
+    unscreened: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for bucket in ("exec_queue", "f2a_candidates", "f3a_candidates"):
+        for item in (sr.get(bucket) or []):
+            if not isinstance(item, Mapping):
+                continue
+            c6 = str(item.get("code") or "").split(".")[0].strip().zfill(6)
+            if not c6 or c6 == "000000" or c6 in seen:
+                continue
+            if filter_set and c6 not in filter_set:
+                continue
+            light = str(item.get("ai_risk_light") or "unknown").lower()
+            if not force_rescreen and not filter_set and light != "unknown":
+                continue
+            if not force_rescreen and filter_set and light != "unknown":
+                continue
+            seen.add(c6)
+            unscreened.append({
+                "code": c6,
+                "ts_code": str(item.get("ts_code") or c6),
+                "name": item.get("name") or c6,
+                "industry": item.get("industry") or "未分类",
+                "score": item.get("score"),
+                "source_engine": item.get("source_engine"),
+                "notice_date": item.get("notice_date"),
+                "report_date": item.get("report_date"),
+                "net_profit_yoy_pct": item.get("net_profit_yoy_pct"),
+                "revenue_yoy_pct": item.get("revenue_yoy_pct"),
+                "roe_pct": item.get("roe_pct"),
+                "ar47_deduct_ratio": item.get("ar47_deduct_ratio"),
+            })
+            if len(unscreened) >= max(1, int(limit)):
+                return latest_dt, unscreened
+
+    # 若调用方显式传入了未出现在当前榜单中的代码，补充占位以便仍可按需触发
+    for c6 in sorted(filter_set - seen):
+        if len(unscreened) >= max(1, int(limit)):
+            break
+        unscreened.append({"code": c6, "ts_code": c6, "name": c6, "industry": "未分类"})
+    return latest_dt, unscreened
+
+
+def _find_pending_screening_job(
+    pending_jobs: Sequence[Mapping[str, Any]],
+    target_codes: Sequence[str],
+) -> Optional[Mapping[str, Any]]:
+    """在 AI Bus pending 队列中查找尚未完成且覆盖或重叠目标个股的排雷任务，防止重复入队。"""
+    target_set = set(target_codes)
+    if not target_set:
+        return None
+    for job in pending_jobs:
+        if not isinstance(job, Mapping):
+            continue
+        kind = str(job.get("kind") or "")
+        if kind not in ("ar47_postclose_screening", "ar47_on_demand_screening"):
+            continue
+        ctx = job.get("context") if isinstance(job.get("context"), Mapping) else {}
+        cands = ctx.get("candidates") if isinstance(ctx.get("candidates"), Sequence) else []
+        job_codes = {
+            str(c.get("code") or "").split(".")[0].strip().zfill(6)
+            for c in cands
+            if isinstance(c, Mapping) and c.get("code")
+        }
+        if target_set.issubset(job_codes) or len(target_set & job_codes) > 0:
+            return job
+    return None
+
+
+def trigger_ar47_ai_screening(
+    *,
+    radar: Mapping[str, Any],
+    codes: Optional[Sequence[str]] = None,
+    auto_triggered: bool = False,
+    force_rescreen: bool = False,
+    kind: str = "ar47_on_demand_screening",
+    source: Optional[str] = None,
+    limit: int = 25,
+) -> dict[str, Any]:
+    """触发 AI Bus 对当前 AR4.7 待排雷（unknown）候选股执行深度排雷（含去重与离线降级保护）。"""
+    from services.g3.ai_bus import get_bus_status, is_session_online, submit_ai_job
+
+    latest_dt, targets = collect_unscreened_radar_candidates(
+        radar,
+        codes=codes,
+        force_rescreen=force_rescreen,
+        limit=limit,
+    )
+    target_codes = [str(x["code"]) for x in targets]
+    if not targets:
+        return {
+            "ok": True,
+            "status": "already_screened",
+            "trade_date": latest_dt,
+            "queued": 0,
+            "target_codes": [],
+            "targets": [],
+            "message": "当前候选股已全部完成 AI 排雷",
+        }
+
+    bus_status = get_bus_status(limit=12)
+    online = bool(bus_status.get("session_online"))
+    if not online:
+        online, _ = is_session_online()
+
+    existing_job = _find_pending_screening_job(bus_status.get("pending") or [], target_codes)
+    if existing_job is not None:
+        return {
+            "ok": True,
+            "status": "pending",
+            "deduplicated": True,
+            "job_id": existing_job.get("job_id"),
+            "session_online": online,
+            "trade_date": latest_dt,
+            "queued": len(targets),
+            "target_codes": target_codes,
+            "targets": targets,
+            "message": f"已有 AI 排雷任务排队处理中（{len(targets)} 只待排雷标的）",
+        }
+
+    if not online and auto_triggered:
+        return {
+            "ok": False,
+            "status": "session_offline",
+            "deduplicated": False,
+            "session_online": False,
+            "trade_date": latest_dt,
+            "queued": 0,
+            "target_codes": target_codes,
+            "targets": targets,
+            "message": "在线 AI 排雷总线当前离线，暂未自动派发（可点击「一键排雷」入队或启动监听）",
+        }
+
+    targets_str = "、".join(f"{x['code']}({x['name']})" for x in targets)
+    prompt = (
+        f"请为 {latest_dt} AR4.7 基本面业绩候选股中的待排雷标的执行深度 AI 排雷"
+        f"（核查近期公告、股东/高管减持计划、监管问询/立案、业绩预亏/商誉、近12个月ST摘帽史及主营核心催化），"
+        f"并调用 POST /api/g3/ai-screening/ingest（或 save_agent_screening，decision_date='{latest_dt}'，merge_existing=true）"
+        f"写入结构化 green/yellow/red 结果：{targets_str}。"
+    )
+    job = submit_ai_job(
+        kind=kind,
+        prompt=prompt,
+        context={
+            "trade_date": latest_dt,
+            "auto_triggered": auto_triggered,
+            "ingest_endpoint": "/api/g3/ai-screening/ingest",
+            "candidates": targets,
+        },
+        source=source or ("signals_radar_auto" if auto_triggered else "signals_radar_button"),
+        wait_timeout_sec=0.0,
+    )
+    return {
+        "ok": bool(job.get("ok", True)),
+        "status": str(job.get("status") or "pending"),
+        "deduplicated": False,
+        "job_id": job.get("job_id"),
+        "session_online": bool(job.get("session_online", online)),
+        "trade_date": latest_dt,
+        "queued": len(targets),
+        "target_codes": target_codes,
+        "targets": targets,
+        "job": job,
+        "message": (
+            f"已触发 AI 一键排雷，正在核查 {len(targets)} 只待排雷标的…"
+            if online
+            else f"排雷任务已入队（{len(targets)} 只），待 AI 监听会话上线后自动执行"
+        ),
+    }
+
+
 def run_ar47_ai_screening_followup(
     *,
     api_base: str = "http://127.0.0.1:3000",
     notify_on_fail: bool = False,
 ) -> dict[str, Any]:
     """每日 17:55 联动 AI Bus：为今日 AR4.7 新晋未排雷（unknown）候选自动派发深度排雷任务。"""
-    from services.g3.ai_bus import is_session_online, submit_ai_job
-
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(f"{api_base.rstrip('/')}/api/g3/mining/ar3/radar?include_live_quotes=false", timeout=30) as resp:
         radar = json.loads(resp.read().decode("utf-8"))
 
-    sr = radar.get("stock_radar") or {}
-    latest_dt = str(sr.get("latest_date") or "")
-    unscreened: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for bucket in ("exec_queue", "f2a_candidates", "f3a_candidates"):
-        for item in (sr.get(bucket) or [])[:12]:
-            c6 = str(item.get("code") or "").zfill(6)
-            if c6 in seen:
-                continue
-            if str(item.get("ai_risk_light") or "unknown") == "unknown":
-                seen.add(c6)
-                unscreened.append({
-                    "code": c6,
-                    "name": item.get("name"),
-                    "industry": item.get("industry"),
-                    "score": item.get("score"),
-                    "ar47_deduct_ratio": item.get("ar47_deduct_ratio"),
-                })
-
-    if not unscreened:
-        return {"ok": True, "trade_date": latest_dt, "queued": 0, "reason": "全部候选已有AI排雷档案"}
-
-    online, _ = is_session_online()
-    if not online:
-        return {"ok": True, "trade_date": latest_dt, "queued": 0, "skipped": True, "reason": "AI会话离线，暂不入队"}
-
-    targets_str = "、".join(f"{x['code']}({x['name']})" for x in unscreened[:10])
-    prompt = (
-        f"请为 {latest_dt} AR4.7 新增未排雷候选股执行盘后深度 AI 排雷（穿透近期公告/减持/立案/业绩预亏/近12个月ST摘帽史），"
-        f"并更新 g3_ai_screening 档案：{targets_str}。"
-    )
-    job = submit_ai_job(
+    res = trigger_ar47_ai_screening(
+        radar=radar,
+        auto_triggered=True,
         kind="ar47_postclose_screening",
-        prompt=prompt,
-        context={"trade_date": latest_dt, "candidates": unscreened[:10]},
         source="ar47_scheduler",
-        wait_timeout_sec=0.0,
+        limit=15,
     )
-    return {"ok": True, "trade_date": latest_dt, "queued": len(unscreened[:10]), "job": job}
+    if res.get("status") == "session_offline":
+        return {"ok": True, "trade_date": res.get("trade_date"), "queued": 0, "skipped": True, "reason": "AI会话离线，暂不入队"}
+    if res.get("status") == "already_screened":
+        return {"ok": True, "trade_date": res.get("trade_date"), "queued": 0, "reason": "全部候选已有AI排雷档案"}
+    return {"ok": True, "trade_date": res.get("trade_date"), "queued": res.get("queued", 0), "job": res.get("job") or {"job_id": res.get("job_id")}}
 
 
 def run_ar47_weekly_feature_drift_audit(

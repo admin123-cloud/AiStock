@@ -110,7 +110,7 @@ export const routes: AppRoute[] = [
   page(
     '/g3/signals',
     'G3Signals',
-    { title: 'G3 选股与雷达中心', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 3, navLabel: '选股与雷达中心' },
+    { title: '选股雷达', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 3, navLabel: '选股雷达' },
     () => import('@/views/g3/G3Signals')
   ),
   page(
@@ -135,7 +135,7 @@ export const routes: AppRoute[] = [
   page(
     '/g3/mainwave',
     'G3MainwaveLegacy',
-    { title: 'G3 选股与雷达中心', group: 'gen3', hiddenInNav: true },
+    { title: '选股雷达', group: 'gen3', hiddenInNav: true },
     () => import('@/views/g3/G3Signals')
   ),
   page(

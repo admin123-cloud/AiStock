@@ -184,3 +184,138 @@ def test_push_premarket_brief_wechat_matches_t_notify_signature(monkeypatch):
     assert res == {"ok": True, "channel": "ilink_bridge", "detail": "已送达微信"}
     assert captured["title"] == "AiStock 盘前主线简报 (2026-11-23)"
     assert "AR4.5-L3b" in captured["markdown_body"]
+
+
+def test_save_agent_screening_carries_forward_recent_items(tmp_path: Path):
+    base_dir = tmp_path / "ai_screening"
+    save_agent_screening(
+        decision_date="2026-11-23",
+        items=[{"code": "301606.SZ", "name": "绿联科技", "risk_light": "green", "catalyst_score": 4}],
+        base_dir=base_dir,
+    )
+    doc = save_agent_screening(
+        decision_date="2026-11-27",
+        items=[{"code": "600521.SH", "name": "华海药业", "risk_light": "green", "catalyst_score": 4}],
+        base_dir=base_dir,
+    )
+    assert "301606" in doc["items_by_code"]
+    assert doc["items_by_code"]["301606"]["carried_from_date"] == "2026-11-23"
+    assert "600521" in doc["items_by_code"]
+
+
+def test_trigger_ar47_ai_screening_dedup_and_offline(tmp_path: Path, monkeypatch):
+    from services.mining.ar47_cleandual_service import trigger_ar47_ai_screening
+
+    monkeypatch.setenv("AISTOCK_AI_BUS_DIR", str(tmp_path / "ai_bus"))
+    fake_radar = {
+        "stock_radar": {
+            "available": True,
+            "latest_date": "2026-11-27",
+            "exec_queue": [
+                {"code": "301606", "ts_code": "301606.SZ", "name": "绿联科技", "industry": "元器件", "ai_risk_light": "green"},
+                {"code": "600521", "ts_code": "600521.SH", "name": "华海药业", "industry": "医药", "ai_risk_light": "unknown"},
+            ],
+            "f2a_candidates": [
+                {"code": "300613", "ts_code": "300613.SZ", "name": "富瀚微", "industry": "半导体", "ai_risk_light": "unknown"},
+            ],
+            "f3a_candidates": [],
+        }
+    }
+
+    # 1. 离线且自动触发 -> 不应入队也不抛错
+    r_off = trigger_ar47_ai_screening(radar=fake_radar, auto_triggered=True)
+    assert r_off["ok"] is False
+    assert r_off["status"] == "session_offline"
+    assert r_off["queued"] == 0
+
+    # 2. 在线首次触发 -> 入队 2 只待排雷
+    from services.g3.ai_bus import touch_session_heartbeat
+    touch_session_heartbeat()
+
+    r_on = trigger_ar47_ai_screening(radar=fake_radar, auto_triggered=True)
+    assert r_on["ok"] is True
+    assert r_on["status"] == "pending"
+    assert r_on["deduplicated"] is False
+    assert r_on["target_codes"] == ["600521", "300613"]
+    assert r_on["queued"] == 2
+
+    # 3. 重复触发 -> 自动去重并复用同一个 job_id
+    r_dup = trigger_ar47_ai_screening(radar=fake_radar, auto_triggered=False)
+    assert r_dup["ok"] is True
+    assert r_dup["status"] == "pending"
+    assert r_dup["deduplicated"] is True
+    assert r_dup["job_id"] == r_on["job_id"]
+
+    # 4. 全部已排雷 -> 返回 already_screened
+    clean_radar = {
+        "stock_radar": {
+            "available": True,
+            "latest_date": "2026-11-27",
+            "exec_queue": [{"code": "301606", "ts_code": "301606.SZ", "name": "绿联科技", "ai_risk_light": "green"}],
+            "f2a_candidates": [],
+            "f3a_candidates": [],
+        }
+    }
+    r_done = trigger_ar47_ai_screening(radar=clean_radar, auto_triggered=False)
+    assert r_done["ok"] is True
+    assert r_done["status"] == "already_screened"
+    assert r_done["queued"] == 0
+
+
+def test_ai_screening_trigger_and_ingest_via_preview_app(tmp_path: Path, monkeypatch):
+    from api.g3.mainwave import (
+        AiScreeningIngestRequest,
+        AiScreeningItemIn,
+        AiScreeningTriggerRequest,
+        post_g3_ai_screening_ingest,
+        post_g3_ai_screening_trigger,
+    )
+    from api.operations_preview import app
+
+    route_methods = {
+        getattr(r, "path", ""): set(getattr(r, "methods", None) or set())
+        for r in app.routes
+    }
+    assert route_methods.get("/api/g3/ai-screening/trigger") == {"POST"}
+
+    monkeypatch.setenv("AISTOCK_AI_BUS_DIR", str(tmp_path / "ai_bus"))
+    from services.g3.ai_bus import touch_session_heartbeat
+    touch_session_heartbeat()
+
+    fake_radar = {
+        "stock_radar": {
+            "available": True,
+            "latest_date": "2026-11-27",
+            "exec_queue": [
+                {"code": "600521", "ts_code": "600521.SH", "name": "华海药业", "industry": "医药", "ai_risk_light": "unknown"},
+            ],
+            "f2a_candidates": [],
+            "f3a_candidates": [],
+        }
+    }
+    monkeypatch.setattr("api.g3.mining._resolve_live_gate_and_panic", lambda: ({}, {}))
+    monkeypatch.setattr("services.mining.ar3_dual_core_live.build_ar3_dual_core_radar", lambda **kwargs: fake_radar)
+
+    body = post_g3_ai_screening_trigger(AiScreeningTriggerRequest(auto_triggered=False))
+    assert body["ok"] is True
+    assert body["status"] == "pending"
+    assert body["target_codes"] == ["600521"]
+
+    # 验证 ingest 后触发缓存失效钩子
+    inv_calls: list[bool] = []
+    monkeypatch.setattr(
+        "services.mining.ar3_dual_core_live.invalidate_ar3_radar_cache",
+        lambda *, clear_base=True: inv_calls.append(clear_base),
+    )
+    monkeypatch.setattr(
+        "api.g3.mainwave.save_agent_screening",
+        lambda **kwargs: {"decision_date": "2026-11-27", "items_by_code": {"600521": {}}, "generated_at": "2026-11-27T22:00:00+08:00"},
+    )
+    ing = post_g3_ai_screening_ingest(
+        AiScreeningIngestRequest(
+            decision_date="2026-11-27",
+            items=[AiScreeningItemIn(code="600521", name="华海药业", risk_light="green", catalyst_score=4)],
+        )
+    )
+    assert ing["status"] == "ok"
+    assert inv_calls == [False]

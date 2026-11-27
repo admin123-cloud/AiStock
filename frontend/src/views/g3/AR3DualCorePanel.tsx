@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Badge } from '@/components/catalyst/badge'
 import { Button } from '@/components/catalyst/button'
@@ -7,8 +7,10 @@ import { Card } from '@/components/ui'
 import AR3ExecutionOrderCard from '@/views/g3/AR3ExecutionOrderCard'
 import {
   getG3AR3Radar,
+  getG3AiBusJob,
   syncG3AR3Data,
   syncG3AR4MacroData,
+  triggerG3AiScreening,
   updateG3AR3Config,
   type G3AR3Config,
   type G3AR3DualCoreRadarResponse,
@@ -61,6 +63,21 @@ export default function AR3DualCorePanel({
   const [stockTab, setStockTab] = useState<'exec' | 'f2a' | 'f3a'>('exec')
   const [showMacroCard, setShowMacroCard] = useState(mode !== 'desk_compact')
   const [planReloadToken, setPlanReloadToken] = useState(0)
+  const [screeningRunning, setScreeningRunning] = useState(false)
+  const [screeningTargetCodes, setScreeningTargetCodes] = useState<string[]>([])
+  const [screeningStatusMsg, setScreeningStatusMsg] = useState('')
+  const [screeningStatusTone, setScreeningStatusTone] = useState<'info' | 'success' | 'warn'>('info')
+  const screeningPollRef = useRef<number | null>(null)
+  const autoTriggeredKeyRef = useRef<string>('')
+
+  useEffect(() => {
+    return () => {
+      if (screeningPollRef.current) {
+        window.clearInterval(screeningPollRef.current)
+        screeningPollRef.current = null
+      }
+    }
+  }, [])
 
   useEffect(() => {
     if (externalRadar !== undefined) {
@@ -168,6 +185,107 @@ export default function AR3DualCorePanel({
   const me = sr?.money_effect_20d
   const macro = radar?.macro_dashboard
   const macroDec = macro?.decision
+
+  const unscreenedCodes = useMemo(() => {
+    const codes: string[] = []
+    const seen = new Set<string>()
+    for (const list of [sr?.exec_queue, sr?.f2a_candidates, sr?.f3a_candidates]) {
+      for (const item of list || []) {
+        const c6 = String(item.code || '').trim()
+        if (!c6 || seen.has(c6)) continue
+        const light = String(item.ai_risk_light || 'unknown').toLowerCase()
+        if (light === 'unknown') {
+          seen.add(c6)
+          codes.push(c6)
+        }
+      }
+    }
+    return codes
+  }, [sr?.exec_queue, sr?.f2a_candidates, sr?.f3a_candidates])
+
+  const handleTriggerAiScreening = useCallback(
+    async (autoTriggered = false) => {
+      if (screeningRunning) return
+      if (!unscreenedCodes.length) {
+        if (!autoTriggered) {
+          setScreeningStatusTone('success')
+          setScreeningStatusMsg('✅ 当前基本面业绩候选股已全部完成 AI 排雷。')
+        }
+        return
+      }
+      setScreeningRunning(true)
+      setScreeningTargetCodes(unscreenedCodes)
+      setScreeningStatusTone('info')
+      setScreeningStatusMsg(
+        autoTriggered
+          ? `🔍 检测到 ${unscreenedCodes.length} 只待排雷标的，正在自动触发 AI 深度排雷…`
+          : `⚡ 正在对 ${unscreenedCodes.length} 只待排雷标的触发 AI 深度排雷…`,
+      )
+      try {
+        const res = await triggerG3AiScreening({
+          codes: unscreenedCodes,
+          auto_triggered: autoTriggered,
+        })
+        if (res.status === 'pending' && res.job_id) {
+          setScreeningTargetCodes(res.target_codes?.length ? res.target_codes : unscreenedCodes)
+          setScreeningStatusTone('info')
+          setScreeningStatusMsg(res.message)
+          if (screeningPollRef.current) window.clearInterval(screeningPollRef.current)
+          let ticks = 0
+          const jid = res.job_id
+          screeningPollRef.current = window.setInterval(async () => {
+            ticks += 1
+            try {
+              const jr = await getG3AiBusJob(jid)
+              if (jr.status === 'completed') {
+                if (screeningPollRef.current) window.clearInterval(screeningPollRef.current)
+                screeningPollRef.current = null
+                setScreeningRunning(false)
+                setScreeningTargetCodes([])
+                setScreeningStatusTone('success')
+                setScreeningStatusMsg('✅ 本轮 AI 深度排雷已完成，已自动刷新基本面业绩列表。')
+                void loadRadar(true)
+              } else if (ticks >= 72) {
+                if (screeningPollRef.current) window.clearInterval(screeningPollRef.current)
+                screeningPollRef.current = null
+                setScreeningRunning(false)
+                setScreeningStatusTone('warn')
+                setScreeningStatusMsg('⏳ 排雷任务仍在 AI 队列后台执行中，完成后请点击右上角「刷新数据」。')
+              }
+            } catch {
+              // 忽略单次轮询网络抖动
+            }
+          }, 2500)
+          return
+        }
+        setScreeningRunning(false)
+        setScreeningTargetCodes([])
+        if (res.status === 'already_screened') {
+          setScreeningStatusTone('success')
+          setScreeningStatusMsg(res.message)
+          void loadRadar(true)
+        } else {
+          setScreeningStatusTone('warn')
+          setScreeningStatusMsg(res.message || 'AI 排雷未能立即执行，请稍后重试。')
+        }
+      } catch (e) {
+        const err = e as { response?: { data?: { detail?: string } }; message?: string }
+        setScreeningRunning(false)
+        setScreeningTargetCodes([])
+        setScreeningStatusTone('warn')
+        setScreeningStatusMsg(err.response?.data?.detail || err.message || '触发 AI 排雷失败')
+      }
+    },
+    [loadRadar, screeningRunning, unscreenedCodes],
+  )
+
+  useEffect(() => {
+    if (mode === 'desk_compact' || !sr?.available || unscreenedCodes.length === 0) return
+    const key = `${sr.latest_date || ''}|${unscreenedCodes.join(',')}`
+    if (autoTriggeredKeyRef.current === key) return
+    autoTriggeredKeyRef.current = key
+    void handleTriggerAiScreening(true)
+  }, [mode, sr?.available, sr?.latest_date, unscreenedCodes, handleTriggerAiScreening])
 
   const activeRows: G3AR3StockCandidate[] =
     stockTab === 'f2a'
@@ -792,6 +910,29 @@ export default function AR3DualCorePanel({
               <div className="flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
+                  disabled={screeningRunning || !sr?.available || unscreenedCodes.length === 0}
+                  onClick={() => void handleTriggerAiScreening(false)}
+                  title={
+                    unscreenedCodes.length > 0
+                      ? `为当前 ${unscreenedCodes.length} 只待排雷标的触发 AI 公告/减持/业绩深度排雷`
+                      : '当前列表标的均已完成排雷'
+                  }
+                  className={`rounded-md border px-3 py-1.5 text-sm font-semibold transition ${
+                    screeningRunning
+                      ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200 cursor-wait'
+                      : unscreenedCodes.length > 0
+                        ? 'border-amber-400 bg-amber-500/25 text-amber-100 hover:bg-amber-500/35'
+                        : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 opacity-85'
+                  }`}
+                >
+                  {screeningRunning
+                    ? `⏳ AI排雷中 (${screeningTargetCodes.length || unscreenedCodes.length}只)…`
+                    : unscreenedCodes.length > 0
+                      ? `⚡ 一键排雷 (${unscreenedCodes.length})`
+                      : '✅ 已全部排雷'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setStockTab('exec')}
                   className={`rounded-md border px-3 py-1.5 text-sm font-medium ${
                     stockTab === 'exec'
@@ -829,6 +970,20 @@ export default function AR3DualCorePanel({
             {!radar.is_offensive && (
               <div className="mt-2.5 rounded-md border border-amber-500/35 bg-amber-950/20 px-3.5 py-2 text-sm text-amber-200">
                 🔒 当前大盘处于非进攻期（{radar.regime}）：个股仓位预算为 0%，下方名单仅作储备观察；实际下单请统一在「实战交易台」执行。
+              </div>
+            )}
+
+            {screeningStatusMsg && (
+              <div
+                className={`mt-2.5 rounded-md border px-3.5 py-2 text-xs ${
+                  screeningStatusTone === 'success'
+                    ? 'border-emerald-500/40 bg-emerald-950/25 text-emerald-200'
+                    : screeningStatusTone === 'warn'
+                      ? 'border-amber-500/40 bg-amber-950/25 text-amber-200'
+                      : 'border-cyan-500/40 bg-cyan-950/25 text-cyan-200'
+                }`}
+              >
+                {screeningStatusMsg}
               </div>
             )}
 
@@ -988,6 +1143,9 @@ export default function AR3DualCorePanel({
                           <TableCell className="max-w-xs whitespace-normal" title={screenTooltip || screenNote}>
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Badge color={screenColor}>{screenLabel}</Badge>
+                              {light === 'unknown' && screeningRunning && screeningTargetCodes.includes(row.code) && (
+                                <Badge color="cyan">排雷中…</Badge>
+                              )}
                               {row.ai_catalyst_score != null && (
                                 <span className="font-mono text-xs text-zinc-300">
                                   催化 {row.ai_catalyst_score}/5

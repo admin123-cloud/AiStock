@@ -2125,6 +2125,29 @@ export interface G3AiBusStatusResponse {
   recent_results: G3AiBusJobResult[]
 }
 
+export interface G3AiScreeningTriggerResponse {
+  ok: boolean
+  status: 'pending' | 'already_screened' | 'session_offline' | string
+  deduplicated?: boolean
+  job_id?: string | null
+  session_online?: boolean
+  trade_date?: string
+  queued: number
+  target_codes: string[]
+  message: string
+}
+
+export const triggerG3AiScreening = (payload?: {
+  codes?: string[]
+  auto_triggered?: boolean
+  force_rescreen?: boolean
+}) =>
+  request.post<unknown, G3AiScreeningTriggerResponse>(
+    '/g3/ai-screening/trigger',
+    payload || {},
+    { timeout: 60000 },
+  )
+
 export const getG3AiBusStatus = (limit = 10) =>
   request.get<unknown, G3AiBusStatusResponse>('/g3/ai-bus/status', { params: { limit } })
 

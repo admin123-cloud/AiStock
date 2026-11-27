@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Badge } from '@/components/catalyst/badge'
 import { Button } from '@/components/catalyst/button'
@@ -7,8 +7,10 @@ import { Card, PageHeader, SectionTitle, StatCard } from '@/components/ui'
 import AR3DualCorePanel from '@/views/g3/AR3DualCorePanel'
 import {
   getG3AR3Radar,
+  getG3AiBusJob,
   getG3Desk,
   getG3ReviewForwardEval,
+  triggerG3AiScreening,
   type G3AR3DualCoreRadarResponse,
   type G3DeskResponse,
   type G3ForwardEvalResponse,
@@ -64,8 +66,20 @@ export default function G3Signals() {
   const [desk, setDesk] = useState<G3DeskResponse | null>(null)
   const [forwardEval, setForwardEval] = useState<G3ForwardEvalResponse | null>(null)
   const [loadingScreening, setLoadingScreening] = useState(false)
+  const [screeningTriggering, setScreeningTriggering] = useState(false)
+  const [screeningBanner, setScreeningBanner] = useState('')
   const [lightFilter, setLightFilter] = useState<LightFilter>('all')
   const [error, setError] = useState('')
+  const screeningPollRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (screeningPollRef.current) {
+        window.clearInterval(screeningPollRef.current)
+        screeningPollRef.current = null
+      }
+    }
+  }, [])
 
   const switchTab = (next: SignalsTab) => {
     const params = new URLSearchParams(searchParams)
@@ -173,13 +187,59 @@ export default function G3Signals() {
     let red = 0
     let yellow = 0
     let green = 0
+    let unknown = 0
     for (const r of screeningRows) {
       if (r.risk_light === 'red') red += 1
       else if (r.risk_light === 'yellow') yellow += 1
       else if (r.risk_light === 'green') green += 1
+      else unknown += 1
     }
-    return { red, yellow, green, total: screeningRows.length }
+    return { red, yellow, green, unknown, total: screeningRows.length }
   }, [screeningRows])
+
+  const handleOneClickScreening = useCallback(async () => {
+    if (screeningTriggering) return
+    setScreeningTriggering(true)
+    setError('')
+    try {
+      const res = await triggerG3AiScreening({ auto_triggered: false })
+      setScreeningBanner(res.message)
+      if (res.status === 'pending' && res.job_id) {
+        if (screeningPollRef.current) window.clearInterval(screeningPollRef.current)
+        let ticks = 0
+        const jid = res.job_id
+        screeningPollRef.current = window.setInterval(async () => {
+          ticks += 1
+          try {
+            const jr = await getG3AiBusJob(jid)
+            if (jr.status === 'completed') {
+              if (screeningPollRef.current) window.clearInterval(screeningPollRef.current)
+              screeningPollRef.current = null
+              setScreeningTriggering(false)
+              setScreeningBanner('✅ 本轮 AI 深度排雷已完成，已刷新排雷档案。')
+              void loadScreening()
+            } else if (ticks >= 72) {
+              if (screeningPollRef.current) window.clearInterval(screeningPollRef.current)
+              screeningPollRef.current = null
+              setScreeningTriggering(false)
+              setScreeningBanner('⏳ 排雷任务仍在队列处理中，稍后可点击「刷新排雷档案」。')
+            }
+          } catch {
+            // 忽略单次轮询波动
+          }
+        }, 2500)
+        return
+      }
+      setScreeningTriggering(false)
+      if (res.status === 'already_screened') {
+        void loadScreening()
+      }
+    } catch (e) {
+      const err = e as { response?: { data?: { detail?: string } }; message?: string }
+      setError(err.response?.data?.detail || err.message || '触发一键排雷失败')
+      setScreeningTriggering(false)
+    }
+  }, [loadScreening, screeningTriggering])
 
   const fwd = forwardEval?.ai_screening_forward
   const screeningMeta = radar?.stock_radar?.ai_screening_meta ?? desk?.ai_screening_meta
@@ -187,7 +247,7 @@ export default function G3Signals() {
   return (
     <div className="flex w-full flex-col gap-4">
       <PageHeader
-        title="AR4.7 选股与排雷雷达中心"
+        title="选股雷达"
         subtitle="15 只跨资产 ETF 动量全景 · F2A/F3A 候选股队列 · AI 排雷档案（本页只做选股研究，统一在实战交易台下单）"
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -229,9 +289,16 @@ export default function G3Signals() {
         </div>
 
         {activeTab === 'screening' && (
-          <Button outline onClick={() => void loadScreening()} disabled={loadingScreening}>
-            {loadingScreening ? '刷新中…' : '刷新排雷档案'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {lightCounts.unknown > 0 && (
+              <Button color="amber" onClick={() => void handleOneClickScreening()} disabled={screeningTriggering}>
+                {screeningTriggering ? '⏳ AI 排雷中…' : `⚡ 一键排雷 (${lightCounts.unknown}只待排)`}
+              </Button>
+            )}
+            <Button outline onClick={() => void loadScreening()} disabled={loadingScreening}>
+              {loadingScreening ? '刷新中…' : '刷新排雷档案'}
+            </Button>
+          </div>
         )}
       </div>
 
@@ -239,6 +306,11 @@ export default function G3Signals() {
         <AR3DualCorePanel mode="signals_full" />
       ) : (
         <div className="flex flex-col gap-5">
+          {screeningBanner && (
+            <div className="rounded-lg border border-cyan-500/40 bg-cyan-950/25 px-4 py-2.5 text-xs text-cyan-200">
+              {screeningBanner}
+            </div>
+          )}
           {error && (
             <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-2.5 text-sm text-red-200">
               {error}

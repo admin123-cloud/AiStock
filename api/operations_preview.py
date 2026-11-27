@@ -190,6 +190,7 @@ _SCOPED_WRITE_PREVIEW_PATHS = frozenset({
     '/api/g3/ai-bus/ask',
     '/api/g3/ai-bus/broadcast-now',
     '/api/g3/ai-screening/ingest',
+    '/api/g3/ai-screening/trigger',
     '/api/g3/desk/execution',
     '/api/g3/desk/execution/delete',
     '/api/g3/desk/generate-plan',
