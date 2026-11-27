@@ -8,14 +8,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# LightGBM OpenMP 运行时依赖（Debian slim 默认不含 libgomp1）
-RUN apt-get update \
+COPY requirements.txt .
+RUN pip install --upgrade pip \
+    && pip install -r requirements.txt
+
+# 保留上层与 Dockerfile.api 完全一致以 100% 复用缓存；仅在 worker 追加 LightGBM(libgomp1) + Polars
+RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+        sed -i 's|http://deb.debian.org|https://mirrors.aliyun.com|g; s|https://deb.debian.org|https://mirrors.aliyun.com|g' /etc/apt/sources.list.d/debian.sources; \
+    fi \
+    && apt-get update -o Acquire::http::Timeout=15 -o Acquire::Retries=2 \
     && apt-get install -y --no-install-recommends libgomp1 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY requirements.txt requirements-worker.txt ./
-RUN pip install --upgrade pip \
-    && pip install -r requirements.txt -r requirements-worker.txt
+COPY requirements-worker.txt ./
+RUN pip install --default-timeout=60 -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements-worker.txt
 
 ENV PYTHONPATH=/app
 
