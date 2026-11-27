@@ -88,7 +88,7 @@ export default function G3AiLive() {
   return (
     <div className="space-y-4">
       <PageHeader
-        title="AI 盘面直播与在线参谋"
+        title="AI盘面直播"
         subtitle="交易时段每 10 分钟自动盘面播报（仅页面展示）"
         actions={
           <div className="flex flex-wrap items-center gap-2">
