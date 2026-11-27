@@ -175,3 +175,86 @@ def test_ar3_config_ar47_hot_rollback_switches(tmp_path: Path, monkeypatch) -> N
     c2 = live_mod.load_ar3_config()
     assert c2["enable_cleandual_offensive"] is False
     assert c2["enable_panic_whitebox"] is False
+
+
+def test_backtest_trades_attaches_and_summarizes_pnl_yuan(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from services.mining import backtest_benchmark as bb
+
+    rep_p = tmp_path / "ar1_historical_backtest_latest.json"
+    led_p = tmp_path / "ar47_ar46_trade_ledger_latest.json"
+    rep_p.write_text(
+        json.dumps({
+            "curve_points": [
+                {"date": "2026-11-16", "ar47": 5.0, "ar46": 4.0},
+                {"date": "2026-11-23", "ar47": 5.5, "ar46": 4.5},
+            ]
+        }),
+        encoding="utf-8",
+    )
+    led_p.write_text(
+        json.dumps({
+            "generated_at": "2026-11-27T21:49:48+08:00",
+            "period": {"start": "2023-01-03", "end": "2026-11-26", "trade_days": 944},
+            "strategies": {
+                "ar47": {
+                    "label": "AR4.7",
+                    "trades": [
+                        {
+                            "leg": "panic_30m_stock",
+                            "leg_label": "冰点30m白盒真龙(AR4.7)",
+                            "code": "605117",
+                            "ts_code": "605117.SH",
+                            "name": "德业股份",
+                            "industry": "电气设备",
+                            "entry_date": "2026-11-23",
+                            "exit_date": "2026-11-24",
+                            "days_held": 1,
+                            "entry_px": 76.2,
+                            "exit_px": 77.52,
+                            "ret_pct": 2.0,
+                            "weight_pct": 10.0,
+                            "exit_reason": "测试止盈",
+                            "status": "closed",
+                        },
+                        {
+                            "leg": "cross_asset_etf",
+                            "leg_label": "跨资产ETF轮动",
+                            "code": "511260",
+                            "ts_code": "511260.SH",
+                            "name": "十年国债",
+                            "industry": "利率债ETF",
+                            "entry_date": "2026-11-16",
+                            "exit_date": "2026-11-20",
+                            "days_held": 4,
+                            "entry_px": 135.0,
+                            "exit_px": 134.0,
+                            "ret_pct": -1.0,
+                            "weight_pct": 50.0,
+                            "invested_yuan": 250000.0,
+                            "pnl_yuan": -2500.0,
+                            "exit_reason": "测试轮动",
+                            "status": "closed",
+                        },
+                    ],
+                }
+            },
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(bb, "_report_path", lambda: rep_p)
+    monkeypatch.setattr(bb, "_trade_ledger_path", lambda: led_p)
+
+    res = bb.get_ar47_ar46_backtest_trades(strategy="ar47")
+    assert res["available"] is True
+    assert res["base_capital_yuan"] == 100000.0
+    t0, t1 = res["trades"]
+    # 第一笔缺失 pnl_yuan：100000 * 5.5 * 10% = 55000 投入，+2% = +1100
+    assert t0["invested_yuan"] == 55000.0
+    assert t0["pnl_yuan"] == 1100.0
+    # 第二笔保留台账原值
+    assert t1["invested_yuan"] == 250000.0
+    assert t1["pnl_yuan"] == -2500.0
+    assert res["filtered_summary"]["total_pnl_yuan"] == -1400.0
+    assert res["filtered_summary"]["max_win_yuan"] == 1100.0
+    assert res["filtered_summary"]["max_loss_yuan"] == -2500.0

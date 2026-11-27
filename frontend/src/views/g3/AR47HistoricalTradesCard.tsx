@@ -11,6 +11,13 @@ const fmtSigned = (v?: number | null, digits = 2, suffix = '%'): string => {
   return `${n > 0 ? '+' : ''}${n.toFixed(digits)}${suffix}`
 }
 
+const fmtYuan = (v?: number | null, signed = true): string => {
+  if (v == null || !Number.isFinite(Number(v))) return '—'
+  const n = Number(v)
+  const prefix = signed && n > 0 ? '+' : n < 0 ? '-' : ''
+  return `${prefix}¥${Math.abs(n).toLocaleString('zh-CN', { maximumFractionDigits: 0 })}`
+}
+
 const REGIME_LABELS: Record<string, string> = {
   extreme_offensive: '极端高潮',
   offensive: '主升进攻',
@@ -97,8 +104,8 @@ export function AR47HistoricalTradesCard({
           <SectionTitle title={title} />
           <div className="mt-0.5 text-xs text-zinc-400">
             {data?.period
-              ? `回测区间 ${data.period.start} ~ ${data.period.end}（${data.period.trade_days} 交易日）· 含真实双边交易摩擦、真实分红除权与 15m/30m 分钟线冰点撮合`
-              : '支持一键切换 AR4.7 与 AR4.6 逐笔复盘每一笔开平仓价、持有天数、盈亏与退出原因'}
+              ? `回测区间 ${data.period.start} ~ ${data.period.end}（${data.period.trade_days} 交易日）· 含真实双边交易摩擦、真实分红除权与 15m/30m 冰点撮合 · 盈亏值按 ${fmtYuan(data.base_capital_yuan ?? 100000, false)} 初始本金复利推算`
+              : '支持一键切换 AR4.7 与 AR4.6 逐笔复盘每一笔开平仓价、持有天数、盈亏值与退出原因'}
           </div>
         </div>
 
@@ -249,10 +256,16 @@ export function AR47HistoricalTradesCard({
             </div>
           </div>
           <div className="rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2">
-            <div className="text-[11px] text-zinc-400">平均单笔净收益</div>
+            <div className="text-[11px] text-zinc-400">平均单笔 / 累计盈亏</div>
             <div className={`mt-0.5 font-mono text-sm font-bold ${fs.avg_ret_pct >= 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
               {fmtSigned(fs.avg_ret_pct, 2)}
+              {fs.total_pnl_yuan != null && (
+                <span className="ml-1.5 text-xs font-semibold">({fmtYuan(fs.total_pnl_yuan)})</span>
+              )}
             </div>
+            {fs.avg_pnl_yuan != null && (
+              <div className="text-[11px] font-mono text-zinc-400">均笔 {fmtYuan(fs.avg_pnl_yuan)}</div>
+            )}
           </div>
           <div className="rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2">
             <div className="text-[11px] text-zinc-400">平均持仓天数</div>
@@ -265,6 +278,13 @@ export function AR47HistoricalTradesCard({
               <span className="mx-1 text-zinc-600">/</span>
               <span className="text-emerald-400">{fmtSigned(fs.max_loss_pct, 1)}</span>
             </div>
+            {(fs.max_win_yuan != null || fs.max_loss_yuan != null) && (
+              <div className="font-mono text-[11px]">
+                <span className="text-rose-300">{fmtYuan(fs.max_win_yuan)}</span>
+                <span className="mx-1 text-zinc-600">/</span>
+                <span className="text-emerald-300">{fmtYuan(fs.max_loss_yuan)}</span>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -290,8 +310,8 @@ export function AR47HistoricalTradesCard({
                 <TableHeader>标的 & 行业</TableHeader>
                 <TableHeader>策略腿 / 入场大盘</TableHeader>
                 <TableHeader>买价 → 卖价</TableHeader>
-                <TableHeader>持有 / 仓位</TableHeader>
-                <TableHeader>单笔净收益 / 峰值</TableHeader>
+                <TableHeader>持有 / 仓位 / 投入</TableHeader>
+                <TableHeader>盈亏值 / 净收益</TableHeader>
                 <TableHeader>退出理由 & 财报对齐</TableHeader>
               </TableRow>
             </TableHead>
@@ -346,16 +366,24 @@ export function AR47HistoricalTradesCard({
                       <TableCell className="whitespace-nowrap font-mono text-xs text-zinc-300">
                         <div>{row.days_held} 天</div>
                         {row.weight_pct != null && row.weight_pct > 0 && (
-                          <div className="text-[11px] text-zinc-500">仓位 {row.weight_pct.toFixed(1)}%</div>
+                          <div className="text-[11px] text-zinc-500">
+                            仓位 {row.weight_pct.toFixed(1)}%
+                            {row.invested_yuan != null && row.invested_yuan > 0
+                              ? ` · ${fmtYuan(row.invested_yuan, false)}`
+                              : ''}
+                          </div>
                         )}
                       </TableCell>
                       <TableCell className="whitespace-nowrap font-mono text-xs">
                         <div className={`font-bold ${isWin ? 'text-rose-400' : 'text-emerald-400'}`}>
-                          {fmtSigned(row.ret_pct, 2)}
+                          {row.pnl_yuan != null ? fmtYuan(row.pnl_yuan) : fmtSigned(row.ret_pct, 2)}
                         </div>
-                        {row.peak_gain_pct != null && (
-                          <div className="text-[11px] text-zinc-400">峰值 {fmtSigned(row.peak_gain_pct, 1)}</div>
-                        )}
+                        <div className="text-[11px] text-zinc-400">
+                          <span className={isWin ? 'text-rose-300' : 'text-emerald-300'}>
+                            {fmtSigned(row.ret_pct, 2)}
+                          </span>
+                          {row.peak_gain_pct != null ? ` · 峰值 ${fmtSigned(row.peak_gain_pct, 1)}` : ''}
+                        </div>
                       </TableCell>
                       <TableCell className="min-w-[180px] max-w-xs whitespace-normal text-xs">
                         <div className="text-zinc-200">{row.exit_reason}</div>

@@ -1311,6 +1311,8 @@ export interface G3BacktestTradeRow {
   ret_pct: number
   peak_gain_pct?: number
   weight_pct?: number
+  invested_yuan?: number | null
+  pnl_yuan?: number | null
   regime_at_entry?: string
   notice_date?: string
   pit_np_yoy?: number
@@ -1319,6 +1321,7 @@ export interface G3BacktestTradeRow {
 }
 
 export interface G3BacktestTradeSummary {
+  base_capital_yuan?: number
   total_trades: number
   closed_trades: number
   holding_trades: number
@@ -1332,13 +1335,18 @@ export interface G3BacktestTradeSummary {
   avg_days_held: number
   max_win_pct: number
   max_loss_pct: number
-  by_leg?: Record<string, { count: number; win_rate_pct: number; avg_ret_pct: number }>
+  total_pnl_yuan?: number
+  avg_pnl_yuan?: number
+  max_win_yuan?: number
+  max_loss_yuan?: number
+  by_leg?: Record<string, { count: number; win_rate_pct: number; avg_ret_pct: number; total_pnl_yuan?: number }>
 }
 
 export interface G3BacktestTradesResponse {
   available: boolean
   error?: string
   generated_at?: string
+  base_capital_yuan?: number
   period?: { start: string; end: string; trade_days: number }
   strategy: 'ar47' | 'ar46' | string
   strategy_label?: string

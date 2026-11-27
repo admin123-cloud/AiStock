@@ -389,17 +389,94 @@ def _report_path() -> Path:
     return d / "ar1_historical_backtest_latest.json"
 
 
+BACKTEST_BASE_CAPITAL_YUAN = 100_000.0
+
+
 def _trade_ledger_path() -> Path:
     d = runtime_path("mining_runs")
     d.mkdir(parents=True, exist_ok=True)
     return d / "ar47_ar46_trade_ledger_latest.json"
 
 
+def _build_nav_lookup_from_report(strat: str) -> dict[str, float]:
+    """从已落盘回测曲线提取日期→净值映射，用于兼容补全逐笔盈亏金额。"""
+    rp = _report_path()
+    if not rp.is_file():
+        return {}
+    try:
+        rep = json.loads(rp.read_text(encoding="utf-8"))
+        pts = rep.get("curve_points") or []
+        key = "ar46" if strat == "ar46" else "ar47"
+        return {
+            str(p.get("date")): float(p[key])
+            for p in pts
+            if isinstance(p, dict) and p.get("date") and p.get(key) is not None
+        }
+    except Exception:
+        return {}
+
+
+def _attach_trade_pnl_yuan(
+    trade: dict[str, Any],
+    *,
+    nav_dates: list[str],
+    nav_map: dict[str, float],
+    base_capital_yuan: float = BACKTEST_BASE_CAPITAL_YUAN,
+) -> dict[str, Any]:
+    """确保每笔交易均包含按初始本金折算的投入金额 invested_yuan 与盈亏值 pnl_yuan。"""
+    if trade.get("pnl_yuan") is not None and trade.get("invested_yuan") is not None:
+        return trade
+    out = dict(trade)
+    entry_dt = str(out.get("entry_date") or "")
+    nav_entry = 1.0
+    if nav_dates:
+        from bisect import bisect_right
+
+        idx = bisect_right(nav_dates, entry_dt) - 1
+        if idx < 0:
+            idx = 0
+        nav_entry = float(nav_map.get(nav_dates[idx], 1.0))
+    weight_pct = float(out.get("weight_pct") or 0.0)
+    ret_pct = float(out.get("ret_pct") or 0.0)
+    invested_yuan = round(base_capital_yuan * nav_entry * (weight_pct / 100.0), 2)
+    pnl_yuan = round(invested_yuan * (ret_pct / 100.0), 2)
+    out["invested_yuan"] = invested_yuan
+    out["pnl_yuan"] = pnl_yuan
+    return out
+
+
+def _attach_panic_trade_pnl(
+    panic_trades: list[dict[str, Any]],
+    alloc_map: dict[str, float],
+    nav_series: Any,
+    base_capital_yuan: float = BACKTEST_BASE_CAPITAL_YUAN,
+) -> list[dict[str, Any]]:
+    """为冰点 30m 真龙子腿逐笔补齐真实投入金额与盈亏值。"""
+    out: list[dict[str, Any]] = []
+    for t in panic_trades:
+        row = dict(t)
+        dt = str(row.get("entry_date") or "")
+        w_pct = float(row.get("weight_pct") or 0.0)
+        ret_pct = float(row.get("ret_pct") or 0.0)
+        alloc = float(alloc_map.get(dt) or 0.0)
+        if alloc > 0 and w_pct > 0:
+            # panic_ab_weight 默认 50%，单票占比 = w_pct / 50
+            invested_yuan = round(alloc * (w_pct / 50.0) * base_capital_yuan, 2)
+        else:
+            nav_v = float(nav_series.get(dt, 1.0)) if hasattr(nav_series, "get") else 1.0
+            invested_yuan = round(base_capital_yuan * nav_v * (w_pct / 100.0), 2)
+        row["invested_yuan"] = invested_yuan
+        row["pnl_yuan"] = round(invested_yuan * (ret_pct / 100.0), 2)
+        out.append(row)
+    return out
+
+
 def _summarize_trades(trades: list[dict[str, Any]]) -> dict[str, Any]:
-    """计算交易台账汇总统计（总笔数、胜率、盈亏比、均盈/均亏、平均持有天数、极值与三腿拆分）。"""
+    """计算交易台账汇总统计（总笔数、胜率、盈亏比、均盈/均亏、平均持有天数、盈亏金额极值与三腿拆分）。"""
     total = len(trades)
     if total == 0:
         return {
+            "base_capital_yuan": BACKTEST_BASE_CAPITAL_YUAN,
             "total_trades": 0,
             "closed_trades": 0,
             "holding_trades": 0,
@@ -413,9 +490,14 @@ def _summarize_trades(trades: list[dict[str, Any]]) -> dict[str, Any]:
             "avg_days_held": 0.0,
             "max_win_pct": 0.0,
             "max_loss_pct": 0.0,
+            "total_pnl_yuan": 0.0,
+            "avg_pnl_yuan": 0.0,
+            "max_win_yuan": 0.0,
+            "max_loss_yuan": 0.0,
             "by_leg": {},
         }
     rets = [float(t.get("ret_pct") or 0.0) for t in trades]
+    pnls = [float(t.get("pnl_yuan") or 0.0) for t in trades]
     wins = [r for r in rets if r > 0]
     losses = [r for r in rets if r <= 0]
     avg_w = float(np.mean(wins)) if wins else 0.0
@@ -427,13 +509,16 @@ def _summarize_trades(trades: list[dict[str, Any]]) -> dict[str, Any]:
         if not sub:
             continue
         s_rets = [float(t.get("ret_pct") or 0.0) for t in sub]
+        s_pnls = [float(t.get("pnl_yuan") or 0.0) for t in sub]
         s_wins = [r for r in s_rets if r > 0]
         by_leg[leg_key] = {
             "count": len(sub),
             "win_rate_pct": round(len(s_wins) / len(sub) * 100.0, 1),
             "avg_ret_pct": round(float(np.mean(s_rets)), 2),
+            "total_pnl_yuan": round(float(sum(s_pnls)), 2),
         }
     return {
+        "base_capital_yuan": BACKTEST_BASE_CAPITAL_YUAN,
         "total_trades": total,
         "closed_trades": sum(1 for t in trades if t.get("status") != "holding"),
         "holding_trades": sum(1 for t in trades if t.get("status") == "holding"),
@@ -447,6 +532,10 @@ def _summarize_trades(trades: list[dict[str, Any]]) -> dict[str, Any]:
         "avg_days_held": round(float(np.mean([float(t.get("days_held") or 1.0) for t in trades])), 1),
         "max_win_pct": round(max(rets), 2),
         "max_loss_pct": round(min(rets), 2),
+        "total_pnl_yuan": round(float(sum(pnls)), 2),
+        "avg_pnl_yuan": round(float(np.mean(pnls)), 2),
+        "max_win_yuan": round(max(pnls), 2),
+        "max_loss_yuan": round(min(pnls), 2),
         "by_leg": by_leg,
     }
 
@@ -946,8 +1035,10 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                     panic_ab_weight=0.50,
                 )
                 ar46_meta["max_gross_exposure_pct"] = 100.0
+                ar46_alloc_map = ar46_meta.pop("panic_ab_alloc_map", {})
                 ar46_all_trades = sorted(
-                    list(ar46_meta.pop("trades", [])) + ar46_panic_trades,
+                    list(ar46_meta.pop("trades", []))
+                    + _attach_panic_trade_pnl(ar46_panic_trades, ar46_alloc_map, ar46_nav),
                     key=lambda x: (str(x.get("entry_date") or ""), str(x.get("entry_time") or ""), str(x.get("code") or "")),
                     reverse=True,
                 )
@@ -1085,8 +1176,10 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                         )
                         ar47_meta["max_gross_exposure_pct"] = 100.0
                         ar47_meta["wf_purged_verified"] = True
+                        ar47_alloc_map = ar47_meta.pop("panic_ab_alloc_map", {})
                         ar47_all_trades = sorted(
-                            list(ar47_meta.pop("trades", [])) + ar47_panic_trades,
+                            list(ar47_meta.pop("trades", []))
+                            + _attach_panic_trade_pnl(ar47_panic_trades, ar47_alloc_map, ar47_nav),
                             key=lambda x: (str(x.get("entry_date") or ""), str(x.get("entry_time") or ""), str(x.get("code") or "")),
                             reverse=True,
                         )
@@ -1403,7 +1496,12 @@ def get_ar47_ar46_backtest_trades(
     doc = json.loads(lp.read_text(encoding="utf-8"))
     strats = doc.get("strategies") or {}
     cur = strats.get(strat) or {}
-    all_trades: list[dict[str, Any]] = list(cur.get("trades") or [])
+    nav_map = _build_nav_lookup_from_report(strat)
+    nav_dates = sorted(nav_map.keys())
+    all_trades: list[dict[str, Any]] = [
+        _attach_trade_pnl_yuan(t, nav_dates=nav_dates, nav_map=nav_map)
+        for t in (cur.get("trades") or [])
+    ]
 
     years = sorted({str(t.get("entry_date") or "")[:4] for t in all_trades if len(str(t.get("entry_date") or "")) >= 4}, reverse=True)
 
@@ -1448,11 +1546,12 @@ def get_ar47_ar46_backtest_trades(
     return {
         "available": True,
         "generated_at": doc.get("generated_at"),
+        "base_capital_yuan": BACKTEST_BASE_CAPITAL_YUAN,
         "period": doc.get("period"),
         "strategy": strat,
         "strategy_label": cur.get("label") or strat.upper(),
         "strategies_meta": strategies_meta,
-        "summary": cur.get("summary") or _summarize_trades(all_trades),
+        "summary": _summarize_trades(all_trades),
         "filtered_summary": _summarize_trades(filtered),
         "total": total,
         "page": p_num,
