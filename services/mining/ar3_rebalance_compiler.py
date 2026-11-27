@@ -406,13 +406,33 @@ def compile_ar3_rebalance_plan(
     avail_cash = float(acct["available_cash"])
     holdings_by_code = {h["code"]: h for h in acct["holdings"]}
 
-    # 预先拉取当前持仓实时行情，供活跃冰点战役 B 档止损/追踪止盈即时评估
+    # 预先拉取当前持仓实时行情，供活跃冰点战役 B 档止损/追踪止盈及实时浮盈即时评估
     holding_live_quotes: dict[str, dict[str, Any]] = {}
     try:
         if holdings_by_code:
             holding_live_quotes = fetch_batch_live_quotes(sorted(holdings_by_code.keys()))
     except Exception:
         holding_live_quotes = {}
+
+    # 用实时盘口价同步校准持仓现价、市值与浮盈比例，杜绝页面同表左列显示旧快照浮盈、右列显示实时浮盈的割裂
+    if holding_live_quotes:
+        refreshed_mv = 0.0
+        any_live_updated = False
+        for h in acct["holdings"]:
+            q_live = holding_live_quotes.get(h["code"]) or {}
+            lp = float(q_live.get("price") or 0.0)
+            if lp > 0:
+                h["current_price"] = round(lp, 3 if h["is_etf"] else 2)
+                h["market_value"] = round(h["shares"] * lp, 2)
+                if h["cost_price"] and float(h["cost_price"]) > 0:
+                    h["profit_pct"] = round((lp / float(h["cost_price"]) - 1.0) * 100.0, 2)
+                any_live_updated = True
+            refreshed_mv += float(h.get("market_value") or 0.0)
+        if any_live_updated:
+            acct["market_value"] = round(refreshed_mv, 2)
+            total_assets = round(refreshed_mv + avail_cash, 2)
+            acct["total_assets"] = total_assets
+            acct["position_pct"] = round((refreshed_mv / total_assets) * 100.0, 1) if total_assets > 0 else 0.0
 
     _b_src_gate = ((market_gate.get("sources") or {}).get("breadth") or {}) if isinstance(market_gate, Mapping) else {}
     try:

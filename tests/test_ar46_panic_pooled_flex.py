@@ -138,7 +138,7 @@ def test_panic_campaign_freezes_defensive_etf_and_premarket_pause_policy(tmp_pat
         },
         "stock_radar": {"available": True, "is_panic_ab_active": False, "exec_queue": [], "f2a_candidates": [], "f3a_candidates": []},
     }
-    with patch("services.mining.ar3_rebalance_compiler.fetch_batch_live_quotes", return_value={}):
+    with patch("services.mining.ar3_rebalance_compiler.fetch_batch_live_quotes", return_value={"600801": {"price": 26.5}}):
         plan = compile_ar3_rebalance_plan(
             market_gate={"regime": "defensive", "regime_label": "防守退潮", "sources": {"breadth": {"above_ma20_pct": 7.1}}},
             account_id="acct1",
@@ -150,6 +150,9 @@ def test_panic_campaign_freezes_defensive_etf_and_premarket_pause_policy(tmp_pat
         )
     sell_codes = [s["code"] for s in plan["sell_orders"]]
     assert "512890" not in sell_codes
+    h600801 = next(h for h in plan["account"]["holdings"] if h["code"] == "600801")
+    assert h600801["current_price"] == 26.5
+    assert h600801["profit_pct"] == round((26.5 / 27.188 - 1.0) * 100.0, 2)
 
     (tmp_path / "push_policy.json").write_text(
         json.dumps({"pause_intraday_auto_push": True, "pause_premarket_auto_push": True, "pause_postclose_auto_push": True}),
