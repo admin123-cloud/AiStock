@@ -941,26 +941,82 @@ def run_acct1_advisor(
     ai_broadcast_job_id: Optional[str] = None
     if not dry_run:
         _save_json(_live_signals_path(trade_date, base_dir), live_payload)
-        etf_targets = [
-            f"{t.get('name')}({t.get('code')}) {t.get('account_weight_pct', t.get('weight_pct', 0))}%"
-            for t in ((radar.get("etf_radar") or {}).get("targets") or [])
-            if isinstance(t, Mapping)
+        panic_camp = plan.get("panic_campaign") if isinstance(plan.get("panic_campaign"), Mapping) else {}
+        panic_active = bool(panic_camp.get("active"))
+        panic_triggered = bool(plan.get("panic_triggered"))
+        target_alloc = [t for t in (plan.get("target_allocation") or []) if isinstance(t, Mapping)]
+        stock_targets = [
+            f"{t.get('name')}({t.get('code')}) {float(t.get('target_weight_pct') or 0):.1f}%"
+            for t in target_alloc
+            if str(t.get("asset_kind") or "") == "stock" and float(t.get("target_weight_pct") or 0) > 0
         ]
+        etf_targets = [
+            f"{t.get('name')}({t.get('code')}) {float(t.get('target_weight_pct') or 0):.1f}%"
+            for t in target_alloc
+            if str(t.get("asset_kind") or "") == "etf" and float(t.get("target_weight_pct") or 0) > 0
+        ]
+        if not target_alloc:
+            etf_targets = [
+                f"{t.get('name')}({t.get('code')}) {t.get('account_weight_pct', t.get('weight_pct', 0))}%"
+                for t in ((radar.get("etf_radar") or {}).get("targets") or [])
+                if isinstance(t, Mapping)
+            ]
+        stock_sum_pct = round(
+            sum(float(t.get("target_weight_pct") or 0) for t in target_alloc if str(t.get("asset_kind") or "") == "stock"),
+            1,
+        )
+        etf_sum_pct = round(
+            sum(float(t.get("target_weight_pct") or 0) for t in target_alloc if str(t.get("asset_kind") or "") == "etf"),
+            1,
+        )
+        target_parts: list[str] = []
+        if stock_targets:
+            stk_label = "冰点真龙" if (panic_active or panic_triggered) else "进攻个股"
+            target_parts.append(f"{stk_label}({stock_sum_pct:.1f}%): {' + '.join(stock_targets)}")
+        if etf_targets:
+            etf_label = "防守底仓" if stock_targets else "核心ETF"
+            target_parts.append(
+                f"{etf_label}({etf_sum_pct:.1f}%): {' + '.join(etf_targets)}" if etf_sum_pct > 0 else " + ".join(etf_targets)
+            )
+        target_summary = " ｜ ".join(target_parts) if target_parts else "现金防守"
+
         order_briefs = [
             f"{'卖出' if o['side'] == 'SELL' else '买入'} {o['name']}({o['code']}) {o['shares']}股 @ ¥{o['price']}"
             for o in executable_orders
         ]
         b_txt = f"{breadth_pct:.2f}%" if breadth_pct is not None else "—"
+        if is_offensive:
+            gate_desc = "进攻期放行个股"
+            headline_tag = plan["regime_label"]
+        elif panic_active:
+            held_d = int(panic_camp.get("held_days") or 0)
+            max_d = int(panic_camp.get("max_hold_days") or 5)
+            cd_until = str(panic_camp.get("cooldown_until") or "")
+            cd_txt = f"，冷却锁至 {cd_until}" if cd_until else ""
+            gate_desc = f"冰点战役 T+{held_d}/{max_d} 活跃（50% 冰点真龙 + 50% 防守底仓{cd_txt}）"
+            headline_tag = f"冰点战役 T+{held_d}/{max_d}"
+        elif panic_triggered:
+            gate_desc = "冰点 30m 反抽触发（放行 50% 冰点真龙 + 50% 防守底仓）"
+            headline_tag = "冰点 30m 触发"
+        else:
+            gate_desc = "非进攻期个股硬锁 0%"
+            headline_tag = plan["regime_label"]
+
         headline = (
-            f"{now.strftime('%H:%M')} 盘面巡检 · {plan['regime_label']}（宽度 {b_txt}）"
+            f"{now.strftime('%H:%M')} 盘面巡检 · {headline_tag}（宽度 {b_txt}）"
             + (f" · 触发 {len(executable_orders)} 笔待填单" if executable_orders else " · 暂无触发单，稳守观望")
         )
         body_lines = [
-            f"• 大盘与门禁：{plan['regime_label']}（全市场站上 MA20 宽度 {b_txt}，{'进攻期放行个股' if is_offensive else '非进攻期个股硬锁 0%'}）",
-            f"• AR4.6 目标组合：{' + '.join(etf_targets) if etf_targets else '现金防守'}",
+            f"• 大盘与门禁：{plan['regime_label']}（全市场站上 MA20 宽度 {b_txt}，{gate_desc}）",
+            f"• AR4.6 目标组合：{target_summary}",
             f"• acct1 账户现状：总资产 ¥{float(acct['total_assets']):,.0f}｜可用现金 ¥{float(acct['available_cash']):,.0f}｜仓位 {acct.get('position_pct', '—')}%",
             f"• 本轮可执行指令：{'；'.join(order_briefs) if order_briefs else '无新增可执行单（等待盘口/门禁触发）'}",
         ]
+        risk_flags: list[str] = []
+        if in_panic_zone:
+            risk_flags.append("极端冰点区（禁止早盘地板割肉）")
+        if panic_active:
+            risk_flags.append(f"冰点战役 T+{int(panic_camp.get('held_days') or 0)}/{int(panic_camp.get('max_hold_days') or 5)}（B档追踪止盈/硬止损托管中）")
         append_intraday_broadcast(
             {
                 "id": f"rule_{now.strftime('%Y%m%d_%H%M%S')}",
@@ -970,11 +1026,11 @@ def run_acct1_advisor(
                 "channel_label": "10分钟规则引擎快照",
                 "decision": "action" if executable_orders else "advisory",
                 "regime": plan["regime"],
-                "regime_label": plan["regime_label"],
+                "regime_label": headline_tag,
                 "breadth_pct": round(breadth_pct, 2) if breadth_pct is not None else None,
                 "headline": headline,
                 "body": "\n".join(body_lines),
-                "risk_flags": ["极端冰点区（禁止早盘地板割肉）"] if in_panic_zone else [],
+                "risk_flags": risk_flags,
                 "actions": order_briefs,
                 "executable_count": len(executable_orders),
             },
@@ -990,8 +1046,8 @@ def run_acct1_advisor(
                 if ai_online:
                     ai_prompt = (
                         f"【10分钟定时盘面播报（仅展示在 /g3/ai-live，禁止推微信）】"
-                        f"请基于 {now_str} 实时数据（大盘：{plan['regime_label']}，宽度：{b_txt}，"
-                        f"AR4.6目标：{'+'.join(etf_targets) or '现金防守'}，"
+                        f"请基于 {now_str} 实时数据（大盘：{plan['regime_label']}｜状态：{gate_desc}，宽度：{b_txt}，"
+                        f"AR4.6完整目标：{target_summary}，"
                         f"acct1可用现金 ¥{float(acct['available_cash']):,.0f}，本轮待执行单：{len(executable_orders)} 笔），"
                         "给出 1 句核心盘面定调（写进 summary）+ 3~4 条简明盘面/资金/纪律要点（写进 answer）。"
                     )
@@ -1002,7 +1058,11 @@ def run_acct1_advisor(
                             "ts": now_str,
                             "regime": plan["regime"],
                             "regime_label": plan["regime_label"],
+                            "gate_desc": gate_desc,
+                            "panic_campaign": panic_camp,
                             "breadth_pct": breadth_pct,
+                            "target_summary": target_summary,
+                            "stock_targets": stock_targets,
                             "etf_targets": etf_targets,
                             "executable_orders": executable_orders,
                             "available_cash": acct["available_cash"],
