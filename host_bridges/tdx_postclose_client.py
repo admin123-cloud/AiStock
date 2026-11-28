@@ -24,8 +24,9 @@ import os
 import subprocess
 import sys
 import time
+import urllib.request
 from ctypes import wintypes
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -45,10 +46,13 @@ GW_OWNER = 4
 GA_ROOT = 2
 SW_RESTORE = 9
 SW_SHOW = 5
+SW_MINIMIZE = 6
 SWP_NOMOVE = 0x0002
 SWP_NOSIZE = 0x0001
+SWP_NOACTIVATE = 0x0010
 SWP_SHOWWINDOW = 0x0040
 HWND_TOP = 0
+HWND_BOTTOM = 1
 ASFW_ANY = -1
 WM_CLOSE = 0x0010
 WM_COMMAND = 0x0111
@@ -68,6 +72,8 @@ TDX_MAIN_CLASS = "TdxW_MainFrame_Class"
 TDX_LOGIN_CLASS = "#32770"
 TDX_EXE_DEFAULT = Path(r"D:\TDX\TdxW.exe")
 TDX_ROOT_DEFAULT = Path(r"D:\TDX")
+WEIXIN_BRIDGE_URL_DEFAULT = os.environ.get("AISTOCK_WEIXIN_BRIDGE_URL", "http://127.0.0.1:8789")
+BJ_TZ = timezone(timedelta(hours=8))
 OPTION_MENU_X_96DPI = 600
 OPTION_MENU_Y_96DPI = 12
 DOWNLOAD_TIMEOUT_SEC = 30 * 60
@@ -305,11 +311,54 @@ def _bring_to_front(hwnd: int) -> None:
         USER32.AttachThreadInput(foreground_thread, target_thread, False)
 
 
+def _last_win32_error() -> int:
+    """安全获取当前线程的 Win32 GetLastError 错误码。"""
+    if not IS_WINDOWS:
+        return 0
+    try:
+        return int(ctypes.windll.kernel32.GetLastError())
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _make_lparam(x: int, y: int) -> int:
+    return ((int(y) & 0xFFFF) << 16) | (int(x) & 0xFFFF)
+
+
+def _post_client_click(hwnd: int, client_x: int, client_y: int) -> bool:
+    """免物理指针回退点击：通过 PostMessageW 投递客户区左键按下/抬起，避免 RDP 最小化或非活动桌面下 SetCursorPos 失败阻塞。"""
+    if not hwnd or USER32 is None or not hasattr(USER32, "PostMessageW"):
+        return False
+    lparam = _make_lparam(client_x, client_y)
+    ok_down = bool(USER32.PostMessageW(int(hwnd), WM_LBUTTONDOWN, MK_LBUTTON, lparam))
+    time.sleep(0.05)
+    ok_up = bool(USER32.PostMessageW(int(hwnd), WM_LBUTTONUP, 0, lparam))
+    return ok_down and ok_up
+
+
+def _set_cursor_with_retry(x: int, y: int, *, attempts: int = 3, delay: float = 0.2) -> tuple[bool, int]:
+    """带短重试的 SetCursorPos，返回 (是否成功, 最后一次 Win32 错误码)。"""
+    last_err = 0
+    for idx in range(max(1, attempts)):
+        if USER32.SetCursorPos(int(x), int(y)):
+            return True, 0
+        last_err = _last_win32_error()
+        if idx + 1 < attempts:
+            time.sleep(delay)
+    return False, last_err
+
+
 def _click_window(hwnd: int) -> None:
-    """Real mouse click; ControlClick/BM_CLICK is unreliable in TDX login UI."""
+    """免抢鼠标优先：默认直接向精确目标 hwnd 投递 PostMessageW 客户区点击（零 SetCursorPos、零抢前台焦点）；
+    仅当 PostMessageW 失败时，才退回前台防遮挡校验 + 物理鼠标点击兜底。"""
     _require_windows()
-    _bring_to_front(hwnd)
     left, top, right, bottom = _rect(hwnd)
+    cx = max(1, (right - left) // 2)
+    cy = max(1, (bottom - top) // 2)
+    if _post_client_click(hwnd, cx, cy):
+        return
+    # 兜底：若 PostMessageW 不可用/失败，再抬升前台做防遮挡校验后走物理鼠标
+    _bring_to_front(hwnd)
     x = (left + right) // 2
     y = (top + bottom) // 2
     hit = _window_from_point(x, y)
@@ -317,31 +366,75 @@ def _click_window(hwnd: int) -> None:
         raise TdxAutomationError(
             f"click target is covered by another window: target={hwnd} hit={hit}"
         )
-    if not USER32.SetCursorPos(x, y):
-        raise TdxAutomationError(f"SetCursorPos failed for hwnd={hwnd}")
-    time.sleep(0.08)
-    USER32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    USER32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    ok, err = _set_cursor_with_retry(x, y)
+    if ok:
+        time.sleep(0.08)
+        USER32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        USER32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        return
+    raise TdxAutomationError(
+        f"SetCursorPos failed for hwnd={hwnd} (win32_err={err}) and message-click failed"
+    )
 
 
-def _click_point(x: int, y: int) -> None:
+def _click_point(x: int, y: int, *, fallback_hwnd: Optional[int] = None) -> None:
+    """免抢鼠标优先：提供目标 hwnd 时直接走 PostMessageW 后台客户区点击，失败再回退物理鼠标。"""
     _require_windows()
-    if not USER32.SetCursorPos(int(x), int(y)):
-        raise TdxAutomationError(f"SetCursorPos failed for ({x},{y})")
-    time.sleep(0.08)
-    USER32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    USER32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    if fallback_hwnd:
+        try:
+            f_left, f_top, _f_right, _f_bottom = _rect(int(fallback_hwnd))
+            if _post_client_click(int(fallback_hwnd), int(x) - f_left, int(y) - f_top):
+                return
+        except Exception:  # noqa: BLE001
+            pass
+    ok, err = _set_cursor_with_retry(int(x), int(y))
+    if ok:
+        time.sleep(0.08)
+        USER32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        USER32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        return
+    raise TdxAutomationError(f"SetCursorPos failed for ({x},{y}) (win32_err={err})")
+
+
+def _deepest_child_at_screen_point(root_hwnd: int, x: int, y: int) -> int:
+    """纯只读几何查找包含屏幕坐标 (x, y) 的最深层可见子控件（免抢焦点、不受前台窗口遮挡影响）。"""
+    cur = int(root_hwnd)
+    for _ in range(12):
+        found_child: Optional[int] = None
+        for ch in _children(cur):
+            if not _is_visible(ch):
+                continue
+            cl, ct, cr, cb = _rect(ch)
+            if cl <= x < cr and ct <= y < cb:
+                found_child = int(ch)
+                break
+        if found_child is None or found_child == cur:
+            break
+        cur = found_child
+    return cur
 
 
 def _click_main_point(main: int, x: int, y: int) -> None:
-    """Click only after proving the screen point belongs to the TDX main window."""
+    """免抢鼠标优先：纯几何定位包含 (x, y) 的精确子控件并投递 PostMessageW 客户区点击；
+    失败时再回退前台防遮挡校验 + 物理鼠标。"""
+    try:
+        target = _deepest_child_at_screen_point(int(main), int(x), int(y))
+        left, top, _right, _bottom = _rect(target)
+        if _post_client_click(target, int(x) - left, int(y) - top):
+            return
+    except Exception:  # noqa: BLE001
+        pass
     _bring_to_front(main)
     hit = _window_from_point(x, y)
     if not hit or _root(hit) != main:
         raise TdxAutomationError(
             f"TDX menu point is covered: main={main} hit={hit} root={_root(hit)}"
         )
-    _click_point(x, y)
+    try:
+        _click_point(x, y, fallback_hwnd=hit)
+    except TypeError:
+        # 兼容单测 monkeypatch 仅接收 (x, y) 两个参数的 _click_point 替身
+        _click_point(x, y)
 
 
 def _wait_for(predicate: Callable[[], Any], timeout: float, interval: float = 0.25) -> Any:
@@ -376,7 +469,6 @@ def _login_if_needed(exe: Path, timeout: float) -> tuple[int, str]:
     if not login:
         raise TdxAutomationError("TDX login window not found")
 
-    _bring_to_front(login)
     login_button = _find_button(login, "登录")
     if not login_button:
         raise TdxAutomationError("TDX login button not found")
@@ -411,7 +503,6 @@ def _login_if_needed(exe: Path, timeout: float) -> tuple[int, str]:
     login = _wait_for(_find_login_window, 5.0)
     if not login:
         raise TdxAutomationError("Login window missing after QR dialog close")
-    _bring_to_front(login)
     login_button = _find_button(login, "登录")
     if not login_button:
         raise TdxAutomationError("Login button missing after QR dialog close")
@@ -556,7 +647,10 @@ def _select_tab(dialog: int, index: int) -> None:
     hit = _window_from_point(x, y)
     if not hit or _root(hit) != dialog:
         raise TdxAutomationError(f"Download tab point is covered: dialog={dialog} hit={hit}")
-    _click_point(x, y)
+    try:
+        _click_point(x, y, fallback_hwnd=tab)
+    except TypeError:
+        _click_point(x, y)
     # The tab header is native, but the page body is owner-drawn and repaints
     # asynchronously.  Give the next visibility probe a short settling window.
     time.sleep(0.25)
@@ -792,12 +886,171 @@ def _write_report(payload: dict[str, Any]) -> Path:
     return path
 
 
+def _minimize_tdx_windows(main_hwnd: Optional[int] = None) -> dict[str, Any]:
+    """下载收尾动作：将通达信主窗及其附属窗安全最小化并置于底层（绝不关闭进程）。"""
+    if not IS_WINDOWS or USER32 is None:
+        return {"ok": False, "minimized_hwnds": [], "reason": "non_windows"}
+    targets: list[int] = []
+    seen: set[int] = set()
+
+    def _add(hwnd: Optional[int]) -> None:
+        h = int(hwnd or 0)
+        if h and h not in seen:
+            seen.add(h)
+            targets.append(h)
+
+    _add(main_hwnd)
+    try:
+        _add(_find_main_window())
+    except Exception:  # noqa: BLE001
+        pass
+    for owner in list(targets):
+        try:
+            for owned in _find_owned_windows(owner):
+                _add(owned)
+        except Exception:  # noqa: BLE001
+            pass
+
+    minimized: list[int] = []
+    for hwnd in targets:
+        try:
+            USER32.ShowWindow(int(hwnd), SW_MINIMIZE)
+            USER32.SetWindowPos(
+                int(hwnd),
+                HWND_BOTTOM,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+            minimized.append(int(hwnd))
+        except Exception:  # noqa: BLE001
+            pass
+    return {"ok": bool(minimized), "minimized_hwnds": minimized}
+
+
+def _notify_download_result(
+    report: dict[str, Any],
+    *,
+    bridge_url: Optional[str] = None,
+) -> dict[str, Any]:
+    """通过本机 Weixin iLink Bridge 发送通达信盘后下载完成/失败通知（绕过系统代理，失败不阻断）。"""
+    url = str(bridge_url or os.environ.get("AISTOCK_WEIXIN_BRIDGE_URL") or WEIXIN_BRIDGE_URL_DEFAULT).rstrip("/")
+    if not url:
+        return {"ok": False, "reason": "bridge_url_empty"}
+    status = str(report.get("status") or "unknown")
+    now_str = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    elapsed_txt = ""
+    try:
+        s_at = datetime.fromisoformat(str(report.get("started_at") or ""))
+        f_at = datetime.fromisoformat(str(report.get("finished_at") or ""))
+        elapsed_txt = f"{max(0.0, (f_at - s_at).total_seconds()):.1f}s"
+    except Exception:  # noqa: BLE001
+        pass
+
+    if status == "success":
+        title = "[AiStock] 通达信盘后数据下载完成"
+        min_info = report.get("post_download_minimize") or {}
+        min_note = "已最小化并置底" if min_info.get("ok") else "未最小化"
+        evidence = str(report.get("evidence") or "-")
+        lines = [
+            f"完成时间：{now_str}",
+            f"状态：成功（日线 + 5分钟线已落盘）",
+            f"窗口处理：{min_note}",
+            f"完成依据：{evidence}",
+        ]
+        if elapsed_txt:
+            lines.append(f"耗时：{elapsed_txt}")
+    else:
+        title = "[AiStock] 通达信盘后数据下载失败"
+        reason = str(report.get("reason") or "unknown_error")
+        lines = [
+            f"时间：{now_str}",
+            f"状态：{status}",
+            f"原因：{reason[:200]}",
+        ]
+        if elapsed_txt:
+            lines.append(f"耗时：{elapsed_txt}")
+
+    body = json.dumps(
+        {
+            "title": title,
+            "text": "\n".join(lines),
+            "source": "tdx_postclose_client",
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        f"{url}/send",
+        data=body,
+        headers={"Content-Type": "application/json; charset=utf-8"},
+        method="POST",
+    )
+    ilink_res: dict[str, Any] = {"ok": False, "reason": "not_attempted"}
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=5.0) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                parsed = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                parsed = {"raw": raw[:200]}
+            ilink_res = {
+                "ok": resp.status == 200 and bool(parsed.get("ok", True)),
+                "channel": "ilink_bridge",
+                "http_status": resp.status,
+                "response": parsed,
+            }
+            if ilink_res["ok"] and status == "success":
+                return ilink_res
+    except Exception as exc:  # noqa: BLE001
+        ilink_res = {"ok": False, "channel": "ilink_bridge", "reason": f"{type(exc).__name__}: {exc}"}
+
+    # 失败告警双通道直达（微信 + QQ 邮箱同时通知）；成功场景仅在 iLink 不可达时兜底发邮件
+    try:
+        code_root = str(Path(__file__).resolve().parents[1])
+        if code_root not in sys.path:
+            sys.path.insert(0, code_root)
+        from services.trading.t_notify import send_wechat_notification
+
+        email_res = send_wechat_notification(
+            title,
+            "\n".join(lines),
+            config={"channel": "qq_email"},
+            timeout=10.0,
+        )
+        email_ok = bool(email_res.get("ok"))
+        if status != "success":
+            return {
+                "ok": bool(ilink_res.get("ok")) or email_ok,
+                "channel": "ilink_bridge+qq_email",
+                "ilink": ilink_res,
+                "qq_email": {"ok": email_ok, "detail": email_res.get("detail")},
+            }
+        return {
+            "ok": email_ok,
+            "channel": "qq_email",
+            "detail": email_res.get("detail"),
+            "ilink_fallback_from": ilink_res,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": bool(ilink_res.get("ok")),
+            "channel": "ilink_bridge+qq_email",
+            "reason": f"{type(exc).__name__}: {exc}",
+            "ilink_error": ilink_res,
+        }
+
+
 def run(
     *,
     exe: Path = TDX_EXE_DEFAULT,
     tdx_root: Path = TDX_ROOT_DEFAULT,
     timeout: float = DOWNLOAD_TIMEOUT_SEC,
     dry_run: bool = False,
+    minimize_after_download: bool = True,
+    notify: bool = True,
 ) -> dict[str, Any]:
     started = datetime.now(timezone.utc)
     report: dict[str, Any] = {
@@ -809,9 +1062,11 @@ def run(
         "dry_run": dry_run,
         "credentials_touched": False,
     }
+    main_hwnd: Optional[int] = None
     dialog: Optional[int] = None
     try:
         main, login_state = _login_if_needed(exe, min(timeout, 90.0))
+        main_hwnd = main
         report["login_state"] = login_state
         report["main_hwnd"] = main
         dialog = _open_download_dialog(main, min(timeout, 30.0))
@@ -826,12 +1081,17 @@ def run(
         report.update(result)
         report["status"] = "success"
         USER32.SendMessageW(dialog, WM_CLOSE, 0, 0)
+        if minimize_after_download:
+            time.sleep(0.3)
+            report["post_download_minimize"] = _minimize_tdx_windows(main_hwnd)
         return report
     except Exception as exc:
         report["reason"] = f"{type(exc).__name__}: {exc}"
         return report
     finally:
         report["finished_at"] = datetime.now(timezone.utc).isoformat()
+        if notify and not dry_run:
+            report["notification"] = _notify_download_result(report)
         _write_report(report)
 
 
@@ -845,6 +1105,16 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="登录并选择日线/5分钟线，但不点击‘开始下载’",
     )
+    parser.add_argument(
+        "--no-minimize",
+        action="store_true",
+        help="下载完成后不最小化/置底通达信窗口",
+    )
+    parser.add_argument(
+        "--no-notify",
+        action="store_true",
+        help="下载完成后不发送微信通知",
+    )
     return parser
 
 
@@ -855,6 +1125,8 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         tdx_root=args.tdx_root,
         timeout=args.timeout,
         dry_run=args.dry_run,
+        minimize_after_download=not args.no_minimize,
+        notify=not args.no_notify,
     )
     print(json.dumps(report, ensure_ascii=False, indent=2, default=str))
     return 0 if report["status"] in {"success", "dry_run"} else 1

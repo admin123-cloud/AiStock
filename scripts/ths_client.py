@@ -2041,7 +2041,10 @@ def cmd_poll_holdings(args: argparse.Namespace) -> int:
 
 YUANHANG_APP_DIR_DEFAULT = Path(r"D:\同花顺远航")
 YUANHANG_EXE_DEFAULT = YUANHANG_APP_DIR_DEFAULT / "bin" / "happ.exe"
-YH_MAIN_PROCESS = "happ.exe"          # 远航版主程序（CEF 壳 + 交易菜单）
+YH_MAIN_PROCESS = "happ.exe"          # 远航版主程序（旧版常量保留向后兼容）
+# 远航版主程序进程名：2026-11 升级版外层主窗宿主为 lumi.exe（「同花顺AI」），
+# 行情内核为 happExe.exe，旧版主程序为 happ.exe。
+YH_MAIN_PROCESSES = ("lumi.exe", "happExe.exe", "happ.exe")
 YH_PANEL_PROCESS = "xiadan.exe"       # F12 交易面板宿主进程
 
 YH_ACCOUNTS = {                        # 账号注册表（顶栏脱敏 → 账号键）
@@ -2165,41 +2168,59 @@ def _yh_stamped(prefix: str, suffix: str = ".png") -> str:
     return f"{prefix}_{stamp}{suffix}"
 
 
+def _yh_main_pids() -> list[int]:
+    """返回运行中的远航版主程序 PID 列表（兼容新版 happExe.exe 与旧版 happ.exe）。"""
+    seen: set[int] = set()
+    out: list[int] = []
+    for proc_name in YH_MAIN_PROCESSES:
+        for pid in _pids_of(proc_name):
+            if pid not in seen:
+                seen.add(pid)
+                out.append(pid)
+    return out
+
+
 def _yh_ensure_main(happ_exe: Path = YUANHANG_EXE_DEFAULT,
                     main_wait: float = 20.0) -> dict[str, Any]:
     """确保 happ 主程序运行：未运行 Popen 带 cwd=安装目录（远航版契约，
     与经典版 _launch 同源）。"""
     _require_windows()
-    pids = _pids_of(YH_MAIN_PROCESS)
+    pids = _yh_main_pids()
     launched = False
     if not pids:
         exe = Path(happ_exe)
         if not exe.is_file():
-            raise ThsXiadanError(f"happ.exe not found: {exe}")
+            alt = exe.parent / "happExe.exe"
+            if alt.is_file():
+                exe = alt
+            else:
+                raise ThsXiadanError(f"happ.exe not found: {exe}")
         _launch(exe)
         launched = True
-    pids = _wait_for(lambda: _pids_of(YH_MAIN_PROCESS),
+    pids = _wait_for(_yh_main_pids,
                      main_wait if launched else 3.0, 0.5)
     if not pids:
-        raise ThsXiadanError("happ.exe not running after launch wait")
+        raise ThsXiadanError("happ.exe/happExe.exe not running after launch wait")
     return {"pids": list(pids), "launched": launched}
 
 
 def _yh_main_window() -> Optional[dict[str, Any]]:
     """happ 主程序可见顶层窗（最大面积；无则 None）。"""
     _require_windows()
-    pids = set(_pids_of(YH_MAIN_PROCESS))
+    pids = set(_yh_main_pids())
     best: Optional[dict[str, Any]] = None
     for hwnd in _top_level_windows():
         if _process_id(hwnd) not in pids or not _is_visible(hwnd):
             continue
         left, top, right, bottom = _rect(hwnd)
-        area = max(0, right - left) * max(0, bottom - top)
-        if area <= 0:
+        width, height = right - left, bottom - top
+        # 过滤 50x50 输入法覆层窗(UAC_InputIndicatorOverlayWnd)及冷启动微小过渡窗，避免误当主界面狂按 F12
+        if width < 300 or height < 200:
             continue
+        area = width * height
         cand = {"hwnd": int(hwnd), "pid": int(_process_id(hwnd)),
-                "rect": [left, top, right, bottom], "area": area,
-                "title": _window_text(hwnd)}
+                "rect": [left, top, right, bottom], "width": width, "height": height,
+                "area": area, "title": _window_text(hwnd)}
         if best is None or area > best["area"]:
             best = cand
     return best
@@ -2273,22 +2294,544 @@ def _yh_send_f12(main_hwnd: int) -> dict[str, Any]:
     return {"foreground_ok": bool(fg.get("ok")), "via": "keybd_event"}
 
 
+def _yh_capture_window_screen(hwnd: int, prefix: str) -> dict[str, Any]:
+    """桌面区域截屏（与窗口相对坐标 1:1 对齐，可捕获悬浮于主窗之上的下拉菜单弹出层）。"""
+    _require_windows()
+    left, top, right, bottom = _rect(int(hwnd))
+    width, height = max(1, right - left), max(1, bottom - top)
+    try:
+        from PIL import ImageGrab
+        img = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+        out = _yh_runtime_dir() / _yh_stamped(prefix)
+        img.save(out)
+        return {"path": str(out), "width": int(img.width), "height": int(img.height)}
+    except Exception:  # noqa: BLE001
+        return _yh_capture_window(int(hwnd), prefix)
+
+
+def yh_find_sidebar_quote_item(items: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """在同花顺AI（lumi.exe）主窗左侧导航栏定位「行情」入口（纯函数，窗口相对坐标）。"""
+    exact: list[dict[str, Any]] = []
+    fuzzy: list[dict[str, Any]] = []
+    for it in items or []:
+        txt = str(it.get("text") or "").strip()
+        if not txt:
+            continue
+        try:
+            x, y = float(it.get("x", -1)), float(it.get("y", -1))
+        except (TypeError, ValueError):
+            continue
+        # 左侧边栏实测 x≈36, y≈144（宽<95, 位于「首页」下方、「工作台」上方）
+        if not (0.0 <= x <= 95.0 and 70.0 <= y <= 260.0):
+            continue
+        if txt == "行情":
+            exact.append({"text": txt, "x": x, "y": y})
+        elif "行情" in txt:
+            fuzzy.append({"text": txt, "x": x, "y": y})
+    if exact:
+        return exact[0]
+    if fuzzy:
+        return fuzzy[0]
+    return None
+
+
+def yh_find_topbar_trade_item(items: Iterable[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """在行情页顶部菜单栏定位「交易」或已登录券商下拉入口（纯函数，窗口相对坐标）。"""
+    buckets: dict[int, list[dict[str, Any]]] = {0: [], 1: [], 2: []}
+    for it in items or []:
+        txt = str(it.get("text") or "").strip()
+        if not txt:
+            continue
+        try:
+            x, y = float(it.get("x", -1)), float(it.get("y", -1))
+        except (TypeError, ValueError):
+            continue
+        # 顶栏菜单实测 y≈57（x>=120 排除左侧导航栏，y<=110 排除正文表格）
+        if not (x >= 120.0 and 20.0 <= y <= 110.0):
+            continue
+        cleaned = txt.replace(" ", "")
+        if cleaned == "交易" or cleaned.startswith("交易"):
+            buckets[0].append({"text": txt, "x": x, "y": y})
+        elif "广发证券" in cleaned or "证券" in cleaned:
+            buckets[1].append({"text": txt, "x": x, "y": y})
+        elif yh_normalize_masked(txt):
+            buckets[2].append({"text": txt, "x": x, "y": y})
+    for pri in (0, 1, 2):
+        if buckets[pri]:
+            return buckets[pri][0]
+    return None
+
+
+def yh_find_dropdown_account_item(
+    items: Iterable[dict[str, Any]],
+    account: str,
+    *,
+    anchor_xy: Optional[tuple[float, float]] = None,
+) -> Optional[dict[str, Any]]:
+    """在顶栏交易下拉菜单中定位目标已记住账号项（纯函数，窗口相对坐标）。"""
+    meta = YH_ACCOUNTS.get(account) or {}
+    owner = str(meta.get("owner") or "").strip()
+    masked = str(meta.get("masked_id") or "").strip().upper()
+    if not owner and not masked:
+        return None
+    if anchor_xy is not None:
+        ax, ay = float(anchor_xy[0]), float(anchor_xy[1])
+        x_min, x_max = max(100.0, ax - 160.0), ax + 360.0
+        y_min, y_max = ay + 12.0, ay + 280.0
+    else:
+        x_min, x_max, y_min, y_max = 120.0, 2000.0, 70.0, 360.0
+
+    best: Optional[tuple[int, dict[str, Any]]] = None
+    for it in items or []:
+        txt = str(it.get("text") or "").strip()
+        if not txt:
+            continue
+        try:
+            x, y = float(it.get("x", -1)), float(it.get("y", -1))
+        except (TypeError, ValueError):
+            continue
+        if not (x_min <= x <= x_max and y_min <= y <= y_max):
+            continue
+        cleaned = txt.replace(" ", "")
+        pri = 99
+        if masked and masked in cleaned.upper():
+            pri = 0
+        elif owner and ("广发" in cleaned or "证券" in cleaned) and owner in cleaned:
+            pri = 1
+        elif owner and f"{owner}*" in cleaned:
+            pri = 2
+        if pri < 99:
+            cand = {
+                "text": txt,
+                "x": x,
+                "y": y,
+                "already_logged_in": "已登录" in cleaned,
+            }
+            if best is None or pri < best[0]:
+                best = (pri, cand)
+    return best[1] if best is not None else None
+
+
+def _yh_ensure_quote_page(
+    main_hwnd: int,
+    *,
+    wait_seconds: float = 12.0,
+) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+    """确保同花顺AI主窗渲染完成、清除中心升级弹窗、切至「行情」页并返回顶栏「交易/券商」按钮坐标。"""
+    steps: list[dict[str, Any]] = []
+    hwnd = int(main_hwnd)
+    _yh_set_foreground(hwnd)
+    time.sleep(0.5)
+
+    # 1) 轮询等待主窗从冷启动黑屏渲染就绪，期间若发现中心升级说明弹窗自动安全清除
+    ready_deadline = time.monotonic() + max(10.0, float(wait_seconds))
+    quote_hit: Optional[dict[str, Any]] = None
+    esc_tried = False
+    popup_dismissed = 0
+    attempt = 0
+
+    while time.monotonic() < ready_deadline:
+        attempt += 1
+        _yh_set_foreground(hwnd)
+        cap = _yh_capture_window_screen(hwnd, "lumi_quote_check")
+        read = _yh_read_image(cap["path"])
+        items = list(read.get("items") or [])
+        w_px = int(cap.get("width") or 1920)
+        h_px = int(cap.get("height") or 1080)
+        steps.append({
+            "step": "ocr_quote_check",
+            "attempt": attempt,
+            "reader": read.get("reader"),
+            "item_count": len(items),
+        })
+
+        # 优先检测并关闭可能遮挡主界面的中心升级/公告弹窗（严格白名单，绝不误点交易窗）
+        if items and popup_dismissed < 2:
+            pop_hit = yh_find_upgrade_popup_dismiss(items, width=w_px, height=h_px)
+            if pop_hit is not None:
+                clk_p = _yh_click_window(hwnd, [pop_hit["x"], pop_hit["y"]])
+                steps.append({"step": "quote_check_dismiss_popup", "hit": pop_hit, **clk_p})
+                popup_dismissed += 1
+                time.sleep(0.8)
+                continue
+
+        trade_hit = yh_find_topbar_trade_item(items)
+        if trade_hit is not None:
+            return trade_hit, steps
+
+        quote_hit = yh_find_sidebar_quote_item(items)
+        if quote_hit is not None:
+            break
+
+        # 已有文字但未见行情/交易（可能被非白名单模态遮罩挡住焦点），安全发一次前台 ESC
+        if items and not esc_tried and attempt >= 2:
+            _, esc_st = _yh_dismiss_upgrade_popup(hwnd)
+            steps.extend(esc_st)
+            esc_tried = True
+            time.sleep(0.6)
+            continue
+
+        time.sleep(1.5)
+
+    if quote_hit is None:
+        steps.append({"step": "sidebar_quote_not_found", "attempts": attempt})
+        return None, steps
+
+    click_q = _yh_click_window(hwnd, [quote_hit["x"], quote_hit["y"]])
+    steps.append({"step": "click_sidebar_quote", "hit": quote_hit, **click_q})
+
+    deadline = time.monotonic() + max(3.0, float(wait_seconds))
+    while time.monotonic() < deadline:
+        time.sleep(1.5)
+        cap2 = _yh_capture_window_screen(hwnd, "lumi_after_quote")
+        read2 = _yh_read_image(cap2["path"])
+        items2 = list(read2.get("items") or [])
+        if items2 and popup_dismissed < 2:
+            pop_hit2 = yh_find_upgrade_popup_dismiss(
+                items2,
+                width=int(cap2.get("width") or 1920),
+                height=int(cap2.get("height") or 1080),
+            )
+            if pop_hit2 is not None:
+                clk_p2 = _yh_click_window(hwnd, [pop_hit2["x"], pop_hit2["y"]])
+                steps.append({"step": "after_quote_dismiss_popup", "hit": pop_hit2, **clk_p2})
+                popup_dismissed += 1
+                continue
+        trade_hit = yh_find_topbar_trade_item(items2)
+        if trade_hit is not None:
+            steps.append({"step": "quote_page_ready", "trade_hit": trade_hit})
+            return trade_hit, steps
+    steps.append({"step": "topbar_trade_not_found_after_quote"})
+    return None, steps
+
+
+def _yh_login_accounts_via_quote_dropdown(
+    main_hwnd: int,
+    accounts: Iterable[str],
+    *,
+    login_settle_wait: float = 15.0,
+) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+    """新版同花顺AI冷启动/补登：切至「行情」页 → 逐个点顶栏交易下拉菜单中已记住的账号自动登录。
+
+    登录第 1 个账号后弹出的交易面板会遮挡主窗顶栏，因此登录下一个账号前先最小化交易面板。
+    全程凭证零接触（仅点击客户端已记住的账号菜单项，绝不触碰任何密码控件）。
+    """
+    steps: list[dict[str, Any]] = []
+    hwnd = int(main_hwnd)
+    acct_list = [str(a).strip() for a in accounts if str(a).strip() in YH_ACCOUNTS]
+    if not acct_list:
+        acct_list = list(YH_ACCOUNTS.keys())
+
+    last_minimized: list[int] = []
+
+    def _minimize_visible_panels() -> list[int]:
+        minimized: list[int] = []
+        for p in _yh_enum_panels():
+            ph = int(p["hwnd"])
+            try:
+                USER32.ShowWindow(ph, 6)  # SW_MINIMIZE
+                minimized.append(ph)
+            except Exception:  # noqa: BLE001
+                pass
+        if minimized:
+            last_minimized[:] = minimized
+            time.sleep(0.35)
+        return minimized
+
+    def _hover_window(xy: tuple[float, float]) -> dict[str, Any]:
+        left, top, _right, _bottom = _rect(hwnd)
+        sx, sy = int(left + float(xy[0])), int(top + float(xy[1]))
+        USER32.SetCursorPos(sx, sy)
+        _yh_note_self_injection()
+        return {"hovered_screen": [sx, sy], "window_xy": [float(xy[0]), float(xy[1])]}
+
+    def _wait_panel_settled() -> Optional[dict[str, Any]]:
+        deadline = time.monotonic() + max(5.0, float(login_settle_wait))
+        while time.monotonic() < deadline:
+            time.sleep(0.8)
+            cur_panels = _yh_enum_panels()
+            if cur_panels and not _yh_uia_login_page(cur_panels[0]["hwnd"]):
+                return cur_panels[0]
+        return None
+
+    for idx, acct in enumerate(acct_list):
+        minimized = _minimize_visible_panels()
+        if minimized:
+            steps.append({"step": f"minimize_panels_before_{acct}", "hwnds": minimized})
+
+        trade_hit, q_steps = _yh_ensure_quote_page(hwnd, wait_seconds=12.0 if idx == 0 else 6.0)
+        steps.extend(q_steps)
+        if trade_hit is None:
+            steps.append({"step": f"trade_menu_missing_{acct}"})
+            break
+
+        _yh_set_foreground(hwnd)
+        # 优先鼠标悬停展开下拉菜单（同花顺远航版顶栏「广发证券 - 曾* ▾」支持 hover 展开，避免误点文字直接弹面板）
+        hover_res = _hover_window((trade_hit["x"], trade_hit["y"]))
+        steps.append({"step": f"hover_trade_menu_{acct}", "hit": trade_hit, **hover_res})
+        time.sleep(0.7)
+
+        dd_cap = _yh_capture_window_screen(hwnd, f"trade_dropdown_{acct}_hover")
+        dd_read = _yh_read_image(dd_cap["path"])
+        dd_items = list(dd_read.get("items") or [])
+        acct_hit = yh_find_dropdown_account_item(
+            dd_items, acct, anchor_xy=(trade_hit["x"], trade_hit["y"]),
+        )
+        steps.append({
+            "step": f"ocr_trade_dropdown_hover_{acct}",
+            "item_count": len(dd_items),
+            "hit": acct_hit,
+        })
+
+        # 若悬停未展开，则点击按钮右侧「▾」下拉箭头区展开
+        if acct_hit is None:
+            txt_clean = str(trade_hit.get("text") or "").replace(" ", "")
+            arrow_dx = 46.0 if ("证券" in txt_clean or len(txt_clean) >= 5) else 22.0
+            arrow_xy = [float(trade_hit["x"]) + arrow_dx, float(trade_hit["y"])]
+            click_t = _yh_click_window(hwnd, arrow_xy)
+            steps.append({"step": f"click_trade_arrow_{acct}", "hit": trade_hit, **click_t})
+            time.sleep(0.8)
+
+            # 若点击后直接触发默认账号自动登录并弹出面板，直接等待其完成登录即可
+            if _yh_enum_panels():
+                settled = _wait_panel_settled()
+                steps.append({
+                    "step": f"panel_auto_opened_{acct}",
+                    "logged_in": settled is not None,
+                    "hwnd": settled["hwnd"] if settled else None,
+                })
+                if settled is not None:
+                    time.sleep(1.2)
+                continue
+
+            dd_cap2 = _yh_capture_window_screen(hwnd, f"trade_dropdown_{acct}_click")
+            dd_read2 = _yh_read_image(dd_cap2["path"])
+            dd_items2 = list(dd_read2.get("items") or [])
+            acct_hit = yh_find_dropdown_account_item(
+                dd_items2, acct, anchor_xy=(trade_hit["x"], trade_hit["y"]),
+            )
+            steps.append({
+                "step": f"ocr_trade_dropdown_click_{acct}",
+                "item_count": len(dd_items2),
+                "hit": acct_hit,
+            })
+
+        if acct_hit is None:
+            try:
+                USER32.keybd_event(VK_ESCAPE, 0, 0, 0)
+                time.sleep(0.05)
+                USER32.keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0)
+            except Exception:  # noqa: BLE001
+                pass
+            continue
+
+        # 已登录且非最后一个账号则无需重复点击
+        if acct_hit.get("already_logged_in") and idx < len(acct_list) - 1:
+            steps.append({"step": f"account_already_logged_in_{acct}"})
+            try:
+                USER32.keybd_event(VK_ESCAPE, 0, 0, 0)
+                time.sleep(0.05)
+                USER32.keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0)
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.3)
+            continue
+
+        click_a = _yh_click_window(hwnd, [acct_hit["x"], acct_hit["y"]])
+        steps.append({"step": f"click_dropdown_account_{acct}", "hit": acct_hit, **click_a})
+
+        logged_panel = _wait_panel_settled()
+        steps.append({
+            "step": f"panel_settled_{acct}",
+            "logged_in": logged_panel is not None,
+            "hwnd": logged_panel["hwnd"] if logged_panel else None,
+        })
+        if logged_panel is not None:
+            time.sleep(1.2)
+
+    # 最终确保交易面板恢复可见（最小化窗宽=160 会被 _yh_enum_panels 过滤，须先还原 last_minimized）
+    final_panels = _yh_enum_panels()
+    if not final_panels and last_minimized:
+        for ph in last_minimized:
+            try:
+                if USER32.IsWindow(int(ph)):
+                    USER32.ShowWindow(int(ph), 9)  # SW_RESTORE
+            except Exception:  # noqa: BLE001
+                pass
+        time.sleep(0.5)
+        final_panels = _yh_enum_panels()
+    if final_panels:
+        return final_panels[0], steps
+    return None, steps
+
+
+def _yh_open_panel_via_quote_trade(
+    main_hwnd: int,
+    f12_wait: float = 8.0,
+) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
+    """向后兼容封装：切行情并经顶栏下拉登录账号唤起交易面板。"""
+    return _yh_login_accounts_via_quote_dropdown(
+        main_hwnd, list(YH_ACCOUNTS.keys()), login_settle_wait=max(f12_wait, 12.0),
+    )
+
+
+_YH_POPUP_CONTEXT_KEYWORDS: tuple[str, ...] = (
+    "版本升级", "升级说明", "更新说明", "更新日志", "新版特性",
+    "新版本", "发现新版本", "立即升级", "立即更新", "功能升级",
+    "版本更新", "优化内容", "系统公告",
+)
+_YH_POPUP_DISMISS_KEYWORDS: tuple[str, ...] = (
+    "暂不更新", "暂不升级", "稍后再说", "以后再说", "下次再说",
+    "忽略此版本", "不再提示", "我知道了", "知道了", "跳过", "关闭",
+)
+_YH_POPUP_FORBIDDEN_KEYWORDS: tuple[str, ...] = (
+    "买入", "卖出", "委托", "下单", "撤单", "密码", "转账", "银证", "确认成交",
+)
+
+
+def yh_find_upgrade_popup_dismiss(
+    items: Iterable[dict[str, Any]],
+    width: int = 1920,
+    height: int = 1080,
+) -> Optional[dict[str, Any]]:
+    """纯函数：在同花顺远航主窗 OCR 结果中识别中心「无用升级/公告弹窗」的安全关闭按钮。
+
+    严格三道 fail-closed 门禁：
+    1. 中心区出现任何交易/委托/密码等高危词 → 立即拒点（返回 None）；
+    2. 中心区必须命中明确升级/更新/公告白名单上下文词 → 未知弹窗拒点；
+    3. 仅点「暂不更新/稍后再说/我知道了/关闭」或右上角单独 `×`，绝不点「立即更新/立即升级」。
+    """
+    w = max(400.0, float(width or 1920))
+    h = max(300.0, float(height or 1080))
+    center_items: list[dict[str, Any]] = []
+    for it in items or []:
+        txt = str(it.get("text") or "").strip()
+        if not txt:
+            continue
+        try:
+            x, y = float(it.get("x", -1)), float(it.get("y", -1))
+        except (TypeError, ValueError):
+            continue
+        if (0.12 * w <= x <= 0.88 * w) and (0.10 * h <= y <= 0.90 * h):
+            center_items.append({"text": txt, "x": x, "y": y})
+
+    if not center_items:
+        return None
+
+    joined = " ".join(it["text"] for it in center_items)
+    for bad in _YH_POPUP_FORBIDDEN_KEYWORDS:
+        if bad in joined:
+            return None
+
+    ctx_hit = next((kw for kw in _YH_POPUP_CONTEXT_KEYWORDS if kw in joined), None)
+    if not ctx_hit:
+        return None
+
+    # 1) 优先匹配明确的无害关闭/跳过按钮文字（绝不匹配「立即更新/立即升级」）
+    for kw in _YH_POPUP_DISMISS_KEYWORDS:
+        for it in center_items:
+            t = it["text"]
+            if kw in t and len(t) <= 10 and ("立即" not in t):
+                return {"text": t, "x": it["x"], "y": it["y"], "matched_kw": kw, "context_kw": ctx_hit}
+
+    # 2) 次选：匹配弹窗偏右上区域的单独关闭符号 × / X
+    close_marks = {"×", "✕", "✖", "X", "x"}
+    close_cands = [
+        it for it in center_items
+        if it["text"] in close_marks and it["x"] >= 0.45 * w and it["y"] <= 0.55 * h
+    ]
+    if close_cands:
+        # 选最靠右上角的关闭符号
+        close_cands.sort(key=lambda it: (it["y"], -it["x"]))
+        top_x = close_cands[0]
+        return {"text": top_x["text"], "x": top_x["x"], "y": top_x["y"], "matched_kw": "close_icon", "context_kw": ctx_hit}
+
+    return None
+
+
+def _yh_dismiss_upgrade_popup(main_hwnd: int) -> tuple[bool, list[dict[str, Any]]]:
+    """两层安全清障：1) 前台主窗发 ESC 关模态窗；2) 仍无效时 OCR 白名单精准点关闭钮。"""
+    steps: list[dict[str, Any]] = []
+    hwnd = int(main_hwnd)
+    fg = _yh_set_foreground(hwnd)
+    time.sleep(0.2)
+    if int(USER32.GetForegroundWindow() or 0) == hwnd:
+        USER32.keybd_event(VK_ESCAPE, 0, 0, 0)
+        time.sleep(0.05)
+        USER32.keybd_event(VK_ESCAPE, 0, KEYEVENTF_KEYUP, 0)
+        _yh_note_self_injection()
+        steps.append({"step": "popup_dismiss_esc", "foreground_ok": bool(fg.get("ok"))})
+        time.sleep(0.35)
+        return True, steps
+
+    steps.append({"step": "popup_dismiss_esc_skipped", "reason": "main_not_foreground"})
+    return False, steps
+
+
+def _yh_dismiss_upgrade_popup_ocr(main_hwnd: int) -> tuple[bool, list[dict[str, Any]]]:
+    """第 2 层清障：截屏 OCR 白名单识别中心升级/公告弹窗并点击无害关闭钮（未知弹窗 fail-closed）。"""
+    steps: list[dict[str, Any]] = []
+    hwnd = int(main_hwnd)
+    try:
+        _yh_set_foreground(hwnd)
+        time.sleep(0.25)
+        cap = _yh_capture_window_screen(hwnd, "lumi_f12_popup_check")
+        read = _yh_read_image(cap["path"])
+        items = list(read.get("items") or [])
+        hit = yh_find_upgrade_popup_dismiss(items, width=int(cap.get("width") or 1920), height=int(cap.get("height") or 1080))
+        steps.append({
+            "step": "popup_ocr_scan",
+            "item_count": len(items),
+            "hit": hit,
+        })
+        if hit is None:
+            return False, steps
+        clk = _yh_click_window(hwnd, [hit["x"], hit["y"]])
+        steps.append({"step": "popup_ocr_click_dismiss", "hit": hit, **clk})
+        time.sleep(0.45)
+        return bool(clk.get("clicked_window") or clk.get("clicked_screen") or clk.get("ok", True)), steps
+    except Exception as exc:  # noqa: BLE001
+        steps.append({"step": "popup_ocr_error", "error": f"{type(exc).__name__}: {exc}"})
+        return False, steps
+
+
 def _yh_ensure_panel(main_hwnd: Optional[int], f12_wait: float = 8.0,
                      allow_f12: bool = True,
                     ) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
-    """枚举已开面板；没有则 F12 拉起（allow_f12=False 时绝不键击）。"""
+    """枚举已开面板；没有则 F12 拉起；若被升级说明弹窗吞键，自动走 ESC → OCR 白名单清障重试。"""
     steps: list[dict[str, Any]] = []
     panels = _yh_enum_panels()
     if panels:
         steps.append({"step": "panel_enumerated", "hwnd": panels[0]["hwnd"]})
         return panels[0], steps
     if main_hwnd and allow_f12:
-        steps.append({"step": "f12_send", "main_hwnd": int(main_hwnd),
-                      **_yh_send_f12(int(main_hwnd))})
+        hwnd = int(main_hwnd)
+        steps.append({"step": "f12_send", "main_hwnd": hwnd,
+                      **_yh_send_f12(hwnd)})
         panels = _wait_for(lambda: _yh_enum_panels(), f12_wait, 0.5) or []
         steps.append({"step": "panel_after_f12", "found": bool(panels)})
         if panels:
             return panels[0], steps
+
+        # 第 1 层自愈：主窗前台发 ESC 清掉可能吞掉 F12 焦点的模态升级/公告弹窗，再重发 F12
+        esc_ok, esc_steps = _yh_dismiss_upgrade_popup(hwnd)
+        steps.extend(esc_steps)
+        if esc_ok:
+            steps.append({"step": "f12_retry_after_esc", "main_hwnd": hwnd, **_yh_send_f12(hwnd)})
+            panels = _wait_for(lambda: _yh_enum_panels(), min(f12_wait, 4.0), 0.5) or []
+            steps.append({"step": "panel_after_esc_f12", "found": bool(panels)})
+            if panels:
+                return panels[0], steps
+
+        # 第 2 层自愈：OCR 白名单精准识别升级说明弹窗并点「暂不更新/我知道了/×」，再重发 F12
+        ocr_ok, ocr_steps = _yh_dismiss_upgrade_popup_ocr(hwnd)
+        steps.extend(ocr_steps)
+        if ocr_ok:
+            steps.append({"step": "f12_retry_after_popup_ocr", "main_hwnd": hwnd, **_yh_send_f12(hwnd)})
+            panels = _wait_for(lambda: _yh_enum_panels(), min(f12_wait, 5.0), 0.5) or []
+            steps.append({"step": "panel_after_popup_ocr_f12", "found": bool(panels)})
+            if panels:
+                return panels[0], steps
     steps.append({"step": "panel_absent"})
     return None, steps
 
@@ -2322,10 +2865,14 @@ def _yh_click_window(hwnd: int, xy: Iterable[float]) -> dict[str, Any]:
         if _root(h_hit) == _root(h_target):
             return True
         # 远航版 CEF 顶栏菜单/下拉层可能为同进程独立顶层子窗；同 PID 不视为外部遮挡
+        # 2026-11 升级版外层为 lumi.exe、内嵌行情页为 happExe.exe，同属主程序进程集也不视为遮挡
         try:
             p_hit = int(_process_id(h_hit) or 0)
             p_tgt = int(_process_id(h_target) or 0)
-            return p_hit > 0 and p_hit == p_tgt
+            if p_hit > 0 and p_hit == p_tgt:
+                return True
+            main_pids = set(_yh_main_pids())
+            return p_hit in main_pids and p_tgt in main_pids
         except Exception:  # noqa: BLE001
             return False
 
@@ -2374,7 +2921,12 @@ def _yh_input_idle_seconds() -> float:
         lii.cbSize = ctypes.sizeof(lii)
         if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
             return -1.0
-        now = ctypes.windll.kernel32.GetTickCount()
+        get_tick = ctypes.windll.kernel32.GetTickCount
+        try:
+            get_tick.restype = ctypes.c_uint
+        except Exception:  # noqa: BLE001 - 合成测试桩无 restype 属性
+            pass
+        now = get_tick()
         last = lii.dwTime
         if (now.__class__ is not int or last.__class__ is not int
                 or not 0 < last <= now <= 0xFFFFFFFF):
@@ -2385,7 +2937,7 @@ def _yh_input_idle_seconds() -> float:
             return -1.0
         if self_tick:
             # 第二次采样只校验记账和时钟，不能据此推断输入来源。
-            later = ctypes.windll.kernel32.GetTickCount()
+            later = get_tick()
             if (later.__class__ is not int
                     or not now <= later <= 0xFFFFFFFF):
                 return -1.0
@@ -2402,7 +2954,12 @@ def _yh_note_self_injection() -> None:
     判定剔除自家输入，不把自家点击误判成 Owner 手动操作。"""
     global _YH_LAST_SELF_INJECT_TICK
     try:
-        _YH_LAST_SELF_INJECT_TICK = float(ctypes.windll.kernel32.GetTickCount())
+        get_tick = ctypes.windll.kernel32.GetTickCount
+        try:
+            get_tick.restype = ctypes.c_uint
+        except Exception:  # noqa: BLE001
+            pass
+        _YH_LAST_SELF_INJECT_TICK = float(get_tick())
     except Exception:  # noqa: BLE001
         pass
 
@@ -2423,8 +2980,9 @@ def _yh_owner_idle_seconds() -> float:
     return _yh_input_idle_seconds()
 
 
-def _yh_owner_using(hwnd: Optional[int]) -> bool:
-    """Owner 活跃守卫：目标窗在前台 且 Owner 输入空闲 <90s → True（绝不
+def _yh_owner_using(hwnd: Optional[int], *,
+                    min_idle_seconds: Optional[float] = None) -> bool:
+    """Owner 活跃守卫：目标窗在前台 且 Owner 输入空闲 <阈值（默认 90s）→ True（绝不
     键击/点击）。判不了 → True（fail-safe 让位）。"""
     try:
         if hwnd is None or hwnd.__class__ is not int or hwnd <= 0:
@@ -2437,7 +2995,9 @@ def _yh_owner_using(hwnd: Optional[int]) -> bool:
         idle = _yh_owner_idle_seconds()
         if not 0 <= idle < float("inf"):
             return True
-        return idle < YH_OWNER_ACTIVE_IDLE_S
+        threshold = (YH_OWNER_ACTIVE_IDLE_S if min_idle_seconds is None
+                     else max(1.0, float(min_idle_seconds)))
+        return idle < threshold
     except Exception:  # noqa: BLE001
         return True
 
@@ -3783,7 +4343,8 @@ def run_switch_account(*, to: str, happ_exe: Path = YUANHANG_EXE_DEFAULT,
                        menu_wait_sec: float = 1.5, settle_sec: float = 3.0,
                        f12_wait: float = 8.0, main_wait: float = 20.0,
                        dry_run: bool = False,
-                       report_root: Optional[Path] = None) -> dict[str, Any]:
+                       report_root: Optional[Path] = None,
+                       min_idle_seconds: Optional[float] = None) -> dict[str, Any]:
     """远航版账号切换（主程序「交易」菜单真实坐标点击）。
 
     a 确保主程序运行（Popen 带 cwd）；
@@ -3826,10 +4387,12 @@ def run_switch_account(*, to: str, happ_exe: Path = YUANHANG_EXE_DEFAULT,
             report["reason"] = "happ 运行但无可见顶层窗"
             return report
         guard_hwnds = [main["hwnd"]] + [p["hwnd"] for p in _yh_enum_panels()]
-        if any(_yh_owner_using(h) for h in guard_hwnds):
+        if any(_yh_owner_using(h, min_idle_seconds=min_idle_seconds) for h in guard_hwnds):
+            eff_idle = (YH_OWNER_ACTIVE_IDLE_S if min_idle_seconds is None
+                        else max(1.0, float(min_idle_seconds)))
             report["status"] = "owner_active"
             report["rc"] = 3
-            report["reason"] = ("Owner 在 THS 窗上（前台+输入空闲<90s），"
+            report["reason"] = (f"Owner 在 THS 窗上（前台+输入空闲<{int(eff_idle)}s），"
                                 "绝不点击（Owner 活跃守卫）")
             return report
         # 真实点击前必须前台化主程序（否则点击会落在最顶层窗口上）
@@ -4206,6 +4769,7 @@ _YH_RO_TREE_CLS = "SysTreeView32"
 _YH_RO_GRID_AID = "1047"
 _YH_RO_GRID_CLS = "CVirtualGridCtrl"
 _YH_RO_IDENTITY_AIDS = ("2322", "1003", "1004")
+_YH_RO_SINGLE_ACCOUNT_AIDS = ("1003", "1004")
 _YH_RO_IDENTITY_PARENT_AID = "59392"
 _YH_RO_HISTORY_BUTTON_AIDS = ("5308", "5309", "5310", "5311", "5317")
 _YH_RO_QUERY_DONE_AID = "65026"
@@ -4381,10 +4945,16 @@ def _yh_ro_chain_snapshot(happ_exe) -> dict[str, Any]:
     finally:
         KERNEL32.CloseHandle(snap)
 
-    def pick_unique(name_lower: str, expected_images: list[str]):
+    def pick_unique(names_lower, expected_images: list[str]):
+        if isinstance(names_lower, str):
+            name_set = {names_lower}
+            label = names_lower
+        else:
+            name_set = set(names_lower)
+            label = "/".join(names_lower)
         matches: list[tuple[dict[str, Any], str]] = []
         for rec in records.values():
-            if rec["name"].lower() != name_lower:
+            if rec["name"].lower() not in name_set:
                 continue
             try:
                 image = _yh_ro_process_image(rec["pid"])
@@ -4394,22 +4964,49 @@ def _yh_ro_chain_snapshot(happ_exe) -> dict[str, Any]:
                 matches.append((rec, image))
         if len(matches) != 1:
             raise ThsXiadanError(
-                "process chain not unique on expected path: " + name_lower)
+                "process chain not unique on expected path: " + label)
         return matches[0]
 
-    happ_candidates = [_yh_ro_norm_path(Path(str(happ_exe)))]
-    alt_happ = _yh_ro_norm_path(_YH_RO_TX_ROOT_DEFAULT / "bin" / "happ.exe")
-    if alt_happ not in happ_candidates:
-        happ_candidates.append(alt_happ)
-    happ, happ_image = pick_unique("happ.exe", happ_candidates)
+    happ_path = Path(str(happ_exe))
+    happ_candidates: list[str] = []
+    for cand_path in (
+        happ_path,
+        happ_path.parent / "happExe.exe",
+        happ_path.parent / "happ.exe",
+        _YH_RO_TX_ROOT_DEFAULT / "bin" / "happExe.exe",
+        _YH_RO_TX_ROOT_DEFAULT / "bin" / "happ.exe",
+    ):
+        norm = _yh_ro_norm_path(cand_path)
+        if norm not in happ_candidates:
+            happ_candidates.append(norm)
+    happ, happ_image = pick_unique(("happexe.exe", "happ.exe"), happ_candidates)
     if "/bin/" not in happ_image:
         raise ThsXiadanError("happ image path shape unexpected")
     root = happ_image.rsplit("/bin/", 1)[0]
     xiadan, _ = pick_unique("xiadan.exe", [root + "/transaction/xiadan.exe"])
-    plus, _ = pick_unique(
-        "xiadan-plus.exe",
-        [root + "/transaction/xiadan-plus/xiadan-plus.exe"])
-    if xiadan["ppid"] != happ["pid"] or plus["ppid"] != xiadan["pid"]:
+    # xiadan-plus.exe 在新版远航版中为按需启动的子进程（冷启动直进查询页时可能尚未拉起，0 个合法；若存在须唯一且归属 xiadan）
+    plus_matches: list[tuple[dict[str, Any], str]] = []
+    plus_expected = root + "/transaction/xiadan-plus/xiadan-plus.exe"
+    for rec in records.values():
+        if rec["name"].lower() != "xiadan-plus.exe":
+            continue
+        try:
+            image = _yh_ro_process_image(rec["pid"])
+        except ThsXiadanError:
+            continue
+        if image == plus_expected:
+            plus_matches.append((rec, image))
+    if len(plus_matches) > 1:
+        raise ThsXiadanError(
+            "process chain not unique on expected path: xiadan-plus.exe")
+    plus = plus_matches[0][0] if plus_matches else None
+    # 2026-11 远航版升级后主进程为 happExe.exe，xiadan.exe 经由短命中间启动器拉起（父进程已退出），
+    # 仍位于同一安装根目录 root/transaction/ 且同 session；plus 若存在须严格归属 xiadan.pid。
+    xiadan_parent_ok = (
+        xiadan["ppid"] == happ["pid"]
+        or (happ["name"].lower() == "happexe.exe" and xiadan["ppid"] not in records)
+    )
+    if not xiadan_parent_ok or (plus is not None and plus["ppid"] != xiadan["pid"]):
         raise ThsXiadanError("process parent/child relationship changed")
     our_sid = _yh_ro_session_id(os.getpid())
     chain = {
@@ -4417,10 +5014,15 @@ def _yh_ro_chain_snapshot(happ_exe) -> dict[str, Any]:
         "happ": {"pid": happ["pid"], "ppid": happ["ppid"], "image": happ_image},
         "xiadan": {"pid": xiadan["pid"], "ppid": xiadan["ppid"],
                    "image": root + "/transaction/xiadan.exe"},
-        "plus": {"pid": plus["pid"], "ppid": plus["ppid"],
-                 "image": root + "/transaction/xiadan-plus/xiadan-plus.exe"},
+        "plus": (
+            {"pid": plus["pid"], "ppid": plus["ppid"], "image": plus_expected}
+            if plus is not None
+            else {"pid": 0, "ppid": xiadan["pid"], "image": None}
+        ),
     }
     for name in ("happ", "xiadan", "plus"):
+        if int(chain[name]["pid"] or 0) <= 0:
+            continue
         if _yh_ro_session_id(chain[name]["pid"]) != our_sid:
             raise ThsXiadanError("process chain session mismatch: " + name)
     return chain
@@ -4542,12 +5144,19 @@ def _yh_ro_input_state() -> dict[str, Any]:
 
 def _yh_ro_visible_windows(chain: dict[str, Any]) -> set[int]:
     """枚举交易面板进程（xiadan/plus）的有效可见顶层窗（排除 happ 行情主窗与无标题微型状态条）。"""
-    pids = {chain[name]["pid"] for name in ("xiadan", "plus")}
+    plus_pid = int((chain.get("plus") or {}).get("pid") or 0)
+    pids = {int(chain["xiadan"]["pid"])}
+    if plus_pid > 0:
+        pids.add(plus_pid)
     out: set[int] = set()
     for hwnd in _top_level_windows():
-        if _process_id(hwnd) not in pids or not _is_visible(hwnd):
+        pid = _process_id(hwnd)
+        if pid not in pids or not _is_visible(hwnd):
             continue
         title = _window_text(hwnd).strip()
+        # 过滤 xiadan-plus 在买卖页内嵌的行情分时图覆盖窗（commChart），避免误判为异常弹窗
+        if plus_pid > 0 and pid == plus_pid and title == "commChart":
+            continue
         left, top, right, bottom = _rect(hwnd)
         width, height = right - left, bottom - top
         # 过滤 xiadan 自带的无标题微型状态条（如 298x29），保留所有具名窗或正常尺寸弹窗
@@ -4717,9 +5326,39 @@ def _yh_ro_find_query_window(xiadan_pid: int) -> tuple[int, list[int]]:
     return anchored[0]
 
 
+def _yh_ro_complete_single_account_anchors(
+    values: dict[str, str],
+) -> Optional[dict[str, str]]:
+    """身份锚完备性校验（兼容单账号模式）：
+    - 三锚齐全（2322/1003/1004）：直接放行；
+    - 仅单账号登录时面板不渲染多账号切换器 2322，仅呈现 1003（市场）与 1004（股东脱敏号）：
+      要求 1003/1004 均非空且 1004 经 yh_normalize_masked 唯一命中 YH_ACCOUNTS 注册账号，
+      方可用注册表 label 补齐 2322；否则严格 fail-closed 返回 None，绝不猜账串账。
+    """
+    if set(values) == set(_YH_RO_IDENTITY_AIDS):
+        if all(str(values.get(k) or "").strip() for k in _YH_RO_IDENTITY_AIDS):
+            return values
+        return None
+    if set(values) == set(_YH_RO_SINGLE_ACCOUNT_AIDS):
+        market_val = str(values.get("1003") or "").strip()
+        holder_val = str(values.get("1004") or "").strip()
+        if not market_val or not holder_val:
+            return None
+        masked = yh_normalize_masked(holder_val)
+        acct = yh_account_from_masked(masked)
+        if not acct:
+            return None
+        label = str((YH_ACCOUNTS.get(acct) or {}).get("label") or "").strip()
+        if not label:
+            return None
+        return {"2322": label, "1003": market_val, "1004": holder_val}
+    return None
+
+
 def _yh_ro_identity_values(hwnd: int) -> Optional[dict[str, str]]:
     """身份三锚 Value 读取：ComboBox 2322/1003/1004（class=ComboBox、非
-    password、父 ToolBar autoid 59392）。任何锚缺失/非法/读到空 → None。
+    password、父 ToolBar autoid 59392）。支持双账号三锚与单账号 1003+1004 双锚
+    严格注册表匹配；任何锚非法/重复/读到空/未命中注册账号 → None。
     原值仅内存返回，绝不写入报告；绝不触碰 Edit/密码控件。"""
     UIAC, uia, _root, items, elements = _yh_ro_uia_scan(hwnd)
     found: dict[str, tuple[dict[str, Any], Any]] = {}
@@ -4733,7 +5372,8 @@ def _yh_ro_identity_values(hwnd: int) -> Optional[dict[str, str]]:
         if aid in found:
             return None                       # 锚不唯一 → fail-closed
         found[aid] = (item, el)
-    if set(found) != set(_YH_RO_IDENTITY_AIDS):
+    found_keys = set(found)
+    if found_keys != set(_YH_RO_IDENTITY_AIDS) and found_keys != set(_YH_RO_SINGLE_ACCOUNT_AIDS):
         return None
     values: dict[str, str] = {}
     for aid, (_item, el) in found.items():
@@ -4757,7 +5397,7 @@ def _yh_ro_identity_values(hwnd: int) -> Optional[dict[str, str]]:
         if not value:
             return None
         values[aid] = value
-    return values
+    return _yh_ro_complete_single_account_anchors(values)
 
 
 def _yh_ro_resolve_account(label_text: Optional[str]) -> tuple[Optional[str],

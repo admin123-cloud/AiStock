@@ -154,18 +154,31 @@ def _diagnose_readonly_bind(happ_exe: Path) -> dict[str, Any]:
 
 
 def _click_panel_login_button(login_button_hwnd: int) -> dict[str, Any]:
-    """点击交易面板登录按钮（仅在密码已记住且无空验证码时调用）。"""
+    """免抢鼠标优先点击交易面板登录按钮（仅在密码已记住且无空验证码时调用）。
+    先走 Win32 PostMessageW 客户区静默点击，不抢物理鼠标与焦点；失败再退回物理点击。"""
     if not login_button_hwnd:
         return {"ok": False, "reason": "missing_login_button_hwnd"}
-    left, top, right, bottom = tc._rect(int(login_button_hwnd))
-    cx = (right - left) / 2.0
-    cy = (bottom - top) / 2.0
-    return {"ok": True, **tc._yh_click_window(int(login_button_hwnd), [cx, cy])}
+    h = int(login_button_hwnd)
+    left, top, right, bottom = tc._rect(h)
+    cx = max(1, (right - left) // 2)
+    cy = max(1, (bottom - top) // 2)
+    if tc.IS_WINDOWS and tc.USER32 is not None and hasattr(tc.USER32, "PostMessageW"):
+        try:
+            lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+            ok_d = bool(tc.USER32.PostMessageW(h, 0x0201, 0x0001, lparam))  # WM_LBUTTONDOWN
+            time.sleep(0.05)
+            ok_u = bool(tc.USER32.PostMessageW(h, 0x0202, 0, lparam))       # WM_LBUTTONUP
+            if ok_d and ok_u:
+                return {"ok": True, "via": "postmessage_bg", "hwnd": h, "client_xy": [cx, cy]}
+        except Exception:  # noqa: BLE001
+            pass
+    return {"ok": True, "via": "physical_fallback", **tc._yh_click_window(h, [float(cx), float(cy)])}
 
 
 def bootstrap_cold_start(
     *,
     happ_exe: Path = DEFAULT_HAPP_EXE,
+    accounts: Optional[list[str]] = None,
     main_wait: float = 25.0,
     main_login_wait: float = 30.0,
     f12_wait: float = 12.0,
@@ -209,7 +222,12 @@ def bootstrap_cold_start(
         while time.monotonic() < deadline:
             time.sleep(0.8)
             cur = tc._yh_main_window()
-            if cur is not None and "登录" not in str(cur.get("title") or ""):
+            if (
+                cur is not None
+                and "登录" not in str(cur.get("title") or "")
+                and int(cur.get("width") or (cur["rect"][2] - cur["rect"][0])) >= 600
+                and int(cur.get("height") or (cur["rect"][3] - cur["rect"][1])) >= 400
+            ):
                 main_win = cur
                 steps.append({"step": "main_auto_logged_in", "hwnd": cur["hwnd"], "title": cur.get("title")})
                 break
@@ -252,6 +270,15 @@ def bootstrap_cold_start(
                 result["interacted"] = True
             else:
                 steps.append({"step": "panel_visible_no_raise", "hwnd": target_hwnd})
+            try:
+                page_st = tc._yh_ro_page_state(target_hwnd)
+                if page_st.get("selected_page") not in tc._YH_RO_QUERY_PAGES:
+                    sel_res = _select_query_tree_node(target_hwnd, "资金股票")
+                    steps.append({"step": "select_baseline_query_page", **sel_res})
+                    if sel_res.get("ok"):
+                        time.sleep(0.5)
+            except Exception:  # noqa: BLE001
+                pass
             result["ready"] = True
             result["status"] = "bootstrap_ready"
             return result
@@ -263,28 +290,70 @@ def bootstrap_cold_start(
             "panels_found": len(existing_panels),
         })
 
-    # 4) 枚举交易面板；未开则激活置顶主程序并按 F12 拉起
+    # 4) 枚举交易面板；未开则优先区分冷启动与热隐藏：
+    #    - ro_chain 已就绪（xiadan+plus 已运行，仅面板隐藏）：先 F12 拉起，失败再走切行情+顶栏下拉；
+    #    - 冷启动（ro_chain 未就绪）：直接切至「行情」页，逐个点击顶栏交易下拉菜单中已记住的账号自动登录。
+    target_accounts = [a for a in (accounts or list(tc.YH_ACCOUNTS.keys())) if a in tc.YH_ACCOUNTS] or list(tc.YH_ACCOUNTS.keys())
+    dropdown_attempted = False
     panels = tc._yh_enum_panels()
     if panels:
         panel = panels[0]
         steps.append({"step": "panel_already_open", "hwnd": panel["hwnd"]})
-        steps.append({"step": "activate_and_raise", **_activate_and_raise_window(panel["hwnd"])})
+        is_iconic = bool(tc.USER32.IsIconic(int(panel["hwnd"]))) if (tc.IS_WINDOWS and tc.USER32 is not None) else False
+        if is_iconic:
+            steps.append({"step": "activate_and_raise", **_activate_and_raise_window(panel["hwnd"])})
+        else:
+            steps.append({"step": "panel_visible_no_raise", "hwnd": panel["hwnd"]})
     else:
         steps.append({"step": "activate_and_raise_main", **_activate_and_raise_window(main_win["hwnd"])})
         fg = tc._yh_set_foreground(main_win["hwnd"])
         steps.append({"step": "main_foreground", **fg})
         time.sleep(0.3)
-        panel, p_steps = tc._yh_ensure_panel(main_win["hwnd"], f12_wait=f12_wait, allow_f12=True)
-        steps.extend(p_steps)
-        result["interacted"] = True
+        panel = None
+        if ro_chain is not None:
+            panel, p_steps = tc._yh_ensure_panel(main_win["hwnd"], f12_wait=min(f12_wait, 4.0), allow_f12=True)
+            steps.extend(p_steps)
+            result["interacted"] = True
+        if panel is None:
+            dropdown_attempted = True
+            result["interacted"] = True
+            try:
+                panel, nav_steps = tc._yh_login_accounts_via_quote_dropdown(
+                    main_win["hwnd"],
+                    target_accounts,
+                    login_settle_wait=login_settle_wait,
+                )
+                steps.extend(nav_steps)
+            except Exception as exc:  # noqa: BLE001
+                steps.append({"step": "login_via_quote_dropdown_error", "error": f"{type(exc).__name__}: {exc}"})
+        if panel is None and ro_chain is None:
+            # 顶栏改版或下拉未命中时的 F12 终极兜底（内置 ESC + OCR 清升级弹窗重试）
+            panel, f12_steps = tc._yh_ensure_panel(main_win["hwnd"], f12_wait=min(f12_wait, 6.0), allow_f12=True)
+            steps.extend(f12_steps)
         if panel is None:
             result["status"] = "panel_not_opened_after_f12"
-            result["reason"] = "发送 F12 后仍未出现交易面板（可能主程序未完全就绪或需手动登录）"
+            result["reason"] = "切行情并点击顶栏已记住账号后仍未出现交易面板（可能主程序未完全就绪或需手动登录）"
             return result
 
-    # 4) 检查交易面板是否停在登录页；仅当记住密码且无空验证码时才点登录
+    # 5) 检查交易面板是否停在登录页；若空白登录页且尚未走顶栏下拉自动登录，则回落走顶栏已记住账号点击登录
     login_info = _inspect_panel_login_controls(panel["hwnd"])
     steps.append({"step": "panel_login_inspect", **login_info})
+    if login_info.get("is_login_page") and not login_info.get("password_remembered") and not dropdown_attempted:
+        dropdown_attempted = True
+        result["interacted"] = True
+        try:
+            nav_panel, nav_steps = tc._yh_login_accounts_via_quote_dropdown(
+                main_win["hwnd"],
+                target_accounts,
+                login_settle_wait=login_settle_wait,
+            )
+            steps.extend(nav_steps)
+            if nav_panel is not None:
+                panel = nav_panel
+                login_info = _inspect_panel_login_controls(panel["hwnd"])
+                steps.append({"step": "panel_login_inspect_after_dropdown", **login_info})
+        except Exception as exc:  # noqa: BLE001
+            steps.append({"step": "login_via_quote_dropdown_error", "error": f"{type(exc).__name__}: {exc}"})
     if login_info.get("is_login_page"):
         if not login_info.get("password_remembered"):
             result["status"] = "need_manual_panel_login"
@@ -317,6 +386,18 @@ def bootstrap_cold_start(
             result["status"] = "panel_login_timeout"
             result["reason"] = "点击登录后交易面板仍停在登录页（可能需短信/验证码或密码已变更）"
             return result
+
+    try:
+        cur_panels = tc._yh_enum_panels()
+        target_hwnd = int((cur_panels[0] if cur_panels else panel)["hwnd"])
+        page_st = tc._yh_ro_page_state(target_hwnd)
+        if page_st.get("selected_page") not in tc._YH_RO_QUERY_PAGES:
+            sel_res = _select_query_tree_node(target_hwnd, "资金股票")
+            steps.append({"step": "select_baseline_query_page", **sel_res})
+            if sel_res.get("ok"):
+                time.sleep(0.5)
+    except Exception:  # noqa: BLE001
+        pass
 
     result["ready"] = True
     result["status"] = "bootstrap_ready"
@@ -435,7 +516,7 @@ def run_task(
     """执行冷启动引导（可选）+ 单账号只读采集，并原子落盘报告。"""
     bootstrap: Optional[dict[str, Any]] = None
     if cold_start:
-        bootstrap = bootstrap_cold_start(happ_exe=happ_exe)
+        bootstrap = bootstrap_cold_start(happ_exe=happ_exe, accounts=[account])
         if not bootstrap.get("ready"):
             report = {
                 "schema": tc.SCHEMA,
@@ -922,7 +1003,7 @@ def run_multi_account_task(
 
     bootstrap: Optional[dict[str, Any]] = None
     if cold_start:
-        bootstrap = bootstrap_cold_start(happ_exe=happ_exe)
+        bootstrap = bootstrap_cold_start(happ_exe=happ_exe, accounts=ordered)
         if not bootstrap.get("ready"):
             summary = {
                 "schema": tc.SCHEMA,
@@ -997,6 +1078,35 @@ def run_multi_account_task(
                         )
                     else:
                         switch_rep = _switch_via_panel_combobox(acct, happ_exe)
+                    # 半热启动场景：仅登录 1 个账号时面板无多账号切换器 ComboBox(2322)，
+                    # 自动最小化面板 → 经主窗顶栏交易下拉菜单点击该已记住账号登录上线并复验。
+                    if isinstance(switch_rep, dict) and switch_rep.get("status") == "combobox_absent":
+                        main_win = tc._yh_main_window()
+                        if main_win is not None:
+                            nav_panel, nav_steps = tc._yh_login_accounts_via_quote_dropdown(
+                                main_win["hwnd"], [acct], login_settle_wait=15.0,
+                            )
+                            if nav_panel is not None:
+                                try:
+                                    page_st = tc._yh_ro_page_state(int(nav_panel["hwnd"]))
+                                    if page_st.get("selected_page") not in tc._YH_RO_QUERY_PAGES:
+                                        _select_query_tree_node(int(nav_panel["hwnd"]), "资金股票")
+                                        time.sleep(0.5)
+                                except Exception:  # noqa: BLE001
+                                    pass
+                                verified = _detect_active_account(happ_exe)
+                                if verified == acct:
+                                    switch_rep = {
+                                        "schema": tc.SCHEMA,
+                                        "command": "switch-account-dropdown-login",
+                                        "status": "switched",
+                                        "rc": 0,
+                                        "to": acct,
+                                        "verified_account": verified,
+                                        "steps": nav_steps,
+                                        "clicks": [{"target": f"dropdown_login:{acct}"}],
+                                        "credentials_touched": False,
+                                    }
                 if switch_rep is None:
                     sw_kwargs: dict[str, Any] = {
                         "to": acct,
