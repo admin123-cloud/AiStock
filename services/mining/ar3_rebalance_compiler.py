@@ -758,7 +758,7 @@ def compile_ar3_rebalance_plan(
                         "ma10": None,
                         "stop_loss_price": round(float(u_info["ma20"]), 3) if u_info.get("ma20") else None,
                         "reason": etf_lock_reason,
-                        "source_label": "AR4.7 5日轮动锁底仓",
+                        "source_label": "AR4.8 5日轮动锁底仓",
                         "notice_date": None,
                         "net_profit_yoy_pct": None,
                         "qdii_notice": None,
@@ -773,6 +773,9 @@ def compile_ar3_rebalance_plan(
     )
     for item in etf_targets:
         c6 = str(item["code"])
+        # 冰点战役或防守 5 日轮动锁活跃期内，已有防守底仓被锁定时，绝不把剩余零头现金（如 2% 现金缓冲）拿去新开新 ETF 碎单
+        if etf_rebal_locked and frozen_etf_weights and c6 not in frozen_etf_weights:
+            continue
         bw = float(item.get("basket_weight_pct") or 0.0) / 100.0
         if c6 in frozen_etf_weights:
             w_pct = frozen_etf_weights[c6]
@@ -780,8 +783,6 @@ def compile_ar3_rebalance_plan(
             w_pct = round(rem_etf_budget * (bw / rem_bw_sum), 2)
         else:
             w_pct = round(etf_budget_pct * bw, 2)
-        if w_pct < 1.0 and etf_rebal_locked:
-            continue
         if w_pct <= 0.5:
             continue
         is_panic_etf = bool(etf_radar.get("panic_triggered")) and c6 in ("159915", "512100")
