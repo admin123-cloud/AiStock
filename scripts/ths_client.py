@@ -2295,10 +2295,14 @@ def _yh_send_f12(main_hwnd: int) -> dict[str, Any]:
 
 
 def _yh_capture_window_screen(hwnd: int, prefix: str) -> dict[str, Any]:
-    """桌面区域截屏（与窗口相对坐标 1:1 对齐，可捕获悬浮于主窗之上的下拉菜单弹出层）。"""
+    """免抢焦点优先截屏：优先使用 PrintWindow(PW_RENDERFULLCONTENT) 离屏截取目标窗（不抢前台、不怕被遮挡）；
+    仅在离屏截屏失败时才回退桌面区域 ImageGrab。"""
     _require_windows()
+    try:
+        return _yh_capture_window(int(hwnd), prefix)
+    except Exception:  # noqa: BLE001
+        pass
     left, top, right, bottom = _rect(int(hwnd))
-    width, height = max(1, right - left), max(1, bottom - top)
     try:
         from PIL import ImageGrab
         img = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
@@ -2417,10 +2421,9 @@ def _yh_ensure_quote_page(
     *,
     wait_seconds: float = 12.0,
 ) -> tuple[Optional[dict[str, Any]], list[dict[str, Any]]]:
-    """确保同花顺AI主窗渲染完成、清除中心升级弹窗、切至「行情」页并返回顶栏「交易/券商」按钮坐标。"""
+    """确保同花顺AI主窗渲染完成、清除中心升级弹窗、切至「行情」页并返回顶栏「交易/券商」按钮坐标（免抢焦点后台优先）。"""
     steps: list[dict[str, Any]] = []
     hwnd = int(main_hwnd)
-    _yh_set_foreground(hwnd)
     time.sleep(0.5)
 
     # 1) 轮询等待主窗从冷启动黑屏渲染就绪，期间若发现中心升级说明弹窗自动安全清除
@@ -2432,7 +2435,6 @@ def _yh_ensure_quote_page(
 
     while time.monotonic() < ready_deadline:
         attempt += 1
-        _yh_set_foreground(hwnd)
         cap = _yh_capture_window_screen(hwnd, "lumi_quote_check")
         read = _yh_read_image(cap["path"])
         items = list(read.get("items") or [])
@@ -2539,6 +2541,10 @@ def _yh_login_accounts_via_quote_dropdown(
         return minimized
 
     def _hover_window(xy: tuple[float, float]) -> dict[str, Any]:
+        # 免抢物理鼠标：通过 PostMessageW(WM_MOUSEMOVE) 向最深层子窗投递后台悬停消息
+        bg = _yh_post_bg_mouse(hwnd, xy, click=False)
+        if bg is not None:
+            return bg
         left, top, _right, _bottom = _rect(hwnd)
         sx, sy = int(left + float(xy[0])), int(top + float(xy[1]))
         USER32.SetCursorPos(sx, sy)
@@ -2565,8 +2571,7 @@ def _yh_login_accounts_via_quote_dropdown(
             steps.append({"step": f"trade_menu_missing_{acct}"})
             break
 
-        _yh_set_foreground(hwnd)
-        # 优先鼠标悬停展开下拉菜单（同花顺远航版顶栏「广发证券 - 曾* ▾」支持 hover 展开，避免误点文字直接弹面板）
+        # 优先后台悬停展开下拉菜单（免抢前台与物理鼠标）
         hover_res = _hover_window((trade_hit["x"], trade_hit["y"]))
         steps.append({"step": f"hover_trade_menu_{acct}", "hit": trade_hit, **hover_res})
         time.sleep(0.7)
@@ -2676,13 +2681,14 @@ def _yh_open_panel_via_quote_trade(
 
 
 _YH_POPUP_CONTEXT_KEYWORDS: tuple[str, ...] = (
-    "版本升级", "升级说明", "更新说明", "更新日志", "新版特性",
+    "版本升级", "升级说明", "升级内容说明", "重磅升级", "升级内容",
+    "更新说明", "更新日志", "新版特性",
     "新版本", "发现新版本", "立即升级", "立即更新", "功能升级",
     "版本更新", "优化内容", "系统公告",
 )
 _YH_POPUP_DISMISS_KEYWORDS: tuple[str, ...] = (
     "暂不更新", "暂不升级", "稍后再说", "以后再说", "下次再说",
-    "忽略此版本", "不再提示", "我知道了", "知道了", "跳过", "关闭",
+    "忽略此版本", "不再提示", "我知道了", "知道了", "开始使用", "跳过", "关闭",
 )
 _YH_POPUP_FORBIDDEN_KEYWORDS: tuple[str, ...] = (
     "买入", "卖出", "委托", "下单", "撤单", "密码", "转账", "银证", "确认成交",
@@ -2849,14 +2855,84 @@ def _yh_click_screen(sx: int, sy: int) -> dict[str, Any]:
     return {"clicked_screen": [int(sx), int(sy)]}
 
 
+def _yh_deepest_child_at(root_hwnd: int, sx: int, sy: int) -> int:
+    """只读几何递归查找包含屏幕点 (sx, sy) 的最深层可见子窗（如 CEF Chrome_RenderWidgetHostHWND）。"""
+    cur = int(root_hwnd)
+    for _ in range(12):
+        found = None
+        ch = int(USER32.GetWindow(cur, 5) or 0)  # GW_CHILD
+        seen: set[int] = set()
+        while ch and ch not in seen and len(seen) < 256:
+            seen.add(ch)
+            if _is_visible(ch):
+                cl, ct, cr, cb = _rect(ch)
+                if cl <= sx < cr and ct <= sy < cb:
+                    found = ch
+                    break
+            ch = int(USER32.GetWindow(ch, 2) or 0)  # GW_HWNDNEXT
+        if not found or found == cur:
+            break
+        cur = found
+    return cur
+
+
+def _yh_post_bg_mouse(hwnd: int, xy: Iterable[float], *, click: bool = True) -> Optional[dict[str, Any]]:
+    """免物理鼠标、免抢前台焦点后台投递：向精确子窗客户区发送 PostMessageW(WM_MOUSEMOVE / LBUTTONDOWN / LBUTTONUP)。"""
+    if not IS_WINDOWS or USER32 is None or not hasattr(USER32, "PostMessageW"):
+        return None
+    coords = list(xy)[:2]
+    if len(coords) != 2:
+        return None
+    try:
+        left, top, _right, _bottom = _rect(int(hwnd))
+        sx, sy = int(left + float(coords[0])), int(top + float(coords[1]))
+        target = _yh_deepest_child_at(int(hwnd), sx, sy)
+        pt = wintypes.POINT(sx, sy)
+        if hasattr(USER32, "ScreenToClient") and USER32.ScreenToClient(int(target), ctypes.byref(pt)):
+            cx, cy = int(pt.x), int(pt.y)
+        else:
+            tl, tt, _tr, _tb = _rect(target)
+            cx, cy = sx - tl, sy - tt
+        lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+        ok_move = bool(USER32.PostMessageW(int(target), 0x0200, 0, lparam))  # WM_MOUSEMOVE
+        if not click:
+            if ok_move:
+                return {
+                    "via": "postmessage_bg_hover",
+                    "hwnd": int(hwnd),
+                    "target_hwnd": int(target),
+                    "window_xy": [float(coords[0]), float(coords[1])],
+                    "client_xy": [cx, cy],
+                }
+            return None
+        time.sleep(0.03)
+        ok_d = bool(USER32.PostMessageW(int(target), 0x0201, 0x0001, lparam))  # WM_LBUTTONDOWN
+        time.sleep(0.05)
+        ok_u = bool(USER32.PostMessageW(int(target), 0x0202, 0, lparam))       # WM_LBUTTONUP
+        if ok_d and ok_u:
+            return {
+                "via": "postmessage_bg_click",
+                "hwnd": int(hwnd),
+                "target_hwnd": int(target),
+                "window_xy": [float(coords[0]), float(coords[1])],
+                "clicked_window": [float(coords[0]), float(coords[1])],
+                "client_xy": [cx, cy],
+                "topmost_used": False,
+            }
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def _yh_click_window(hwnd: int, xy: Iterable[float]) -> dict[str, Any]:
-    """窗口坐标（=PrintWindow PNG 像素空间，含非客户区）→ 屏幕 → 真实点击。
-    点击前校验光标点下的顶层窗确属目标；被遮挡 → 主窗口临时 TOPMOST 抬升
-    后复验再点（点毕还原 NOTOPMOST）；仍遮挡 → fail-closed 拒点（绝不把
-    点击打进别的窗口）。"""
+    """免抢物理鼠标优先：先通过 PostMessageW 向精确子窗客户区静默投递点击（零 SetCursorPos、零 TOPMOST）；
+    仅在后台消息投递不可用时才回退物理鼠标 + 防遮挡校验。"""
     coords = list(xy)[:2]
     if len(coords) != 2:
         raise ThsXiadanError(f"click xy must be [x, y], got {xy!r}")
+    bg_res = _yh_post_bg_mouse(int(hwnd), coords, click=True)
+    if bg_res is not None:
+        return bg_res
     left, top, _right, _bottom = _rect(int(hwnd))
     sx, sy = int(left + float(coords[0])), int(top + float(coords[1]))
     def _same_app_window(h_hit: int, h_target: int) -> bool:

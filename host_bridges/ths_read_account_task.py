@@ -305,10 +305,6 @@ def bootstrap_cold_start(
         else:
             steps.append({"step": "panel_visible_no_raise", "hwnd": panel["hwnd"]})
     else:
-        steps.append({"step": "activate_and_raise_main", **_activate_and_raise_window(main_win["hwnd"])})
-        fg = tc._yh_set_foreground(main_win["hwnd"])
-        steps.append({"step": "main_foreground", **fg})
-        time.sleep(0.3)
         panel = None
         if ro_chain is not None:
             panel, p_steps = tc._yh_ensure_panel(main_win["hwnd"], f12_wait=min(f12_wait, 4.0), allow_f12=True)
