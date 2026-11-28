@@ -352,6 +352,21 @@ def bootstrap_cold_start(
             steps.append({"step": "login_via_quote_dropdown_error", "error": f"{type(exc).__name__}: {exc}"})
     if login_info.get("is_login_page"):
         if not login_info.get("password_remembered"):
+            # 异步登录竞态复查宽限窗：顶栏点击后柜台/xiadan-plus 常晚 1~3 秒才完成切换并弹出主面板；
+            # 宽限等待最多 3.5 秒，若期间已离开登录页则直接接管新面板，杜绝误报 need_manual_panel_login。
+            grace_deadline = time.monotonic() + 3.5
+            while time.monotonic() < grace_deadline:
+                time.sleep(0.5)
+                for p in tc._yh_enum_panels():
+                    info = _inspect_panel_login_controls(p["hwnd"])
+                    if not info.get("is_login_page"):
+                        panel = p
+                        login_info = info
+                        steps.append({"step": "panel_settled_grace_wait", "hwnd": p["hwnd"], **info})
+                        break
+                if not login_info.get("is_login_page"):
+                    break
+        if login_info.get("is_login_page") and not login_info.get("password_remembered"):
             result["status"] = "need_manual_panel_login"
             result["reason"] = "交易面板密码框为空（未记住密码），遵循凭证零接触铁律拒绝自动登录"
             return result

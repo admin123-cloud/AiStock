@@ -2294,10 +2294,29 @@ def _yh_send_f12(main_hwnd: int) -> dict[str, Any]:
     return {"foreground_ok": bool(fg.get("ok")), "via": "keybd_event"}
 
 
-def _yh_capture_window_screen(hwnd: int, prefix: str) -> dict[str, Any]:
-    """免抢焦点优先截屏：优先使用 PrintWindow(PW_RENDERFULLCONTENT) 离屏截取目标窗（不抢前台、不怕被遮挡）；
-    仅在离屏截屏失败时才回退桌面区域 ImageGrab。"""
+def _yh_capture_window_screen(
+    hwnd: int,
+    prefix: str,
+    *,
+    capture_overlay: bool = False,
+) -> dict[str, Any]:
+    """截屏工具：
+    - 默认 (`capture_overlay=False`) 优先走 PrintWindow(PW_RENDERFULLCONTENT) 离屏截取主窗（不抢前台、不怕遮挡）；
+    - 当 `capture_overlay=True` 时（如顶栏「交易 ▼」独立悬浮下拉层），优先用桌面区域 ImageGrab 捕获浮层，失败回退 PrintWindow。
+    """
     _require_windows()
+    if capture_overlay:
+        left, top, right, bottom = _rect(int(hwnd))
+        try:
+            from PIL import ImageGrab
+
+            img = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
+            out = _yh_runtime_dir() / _yh_stamped(prefix)
+            img.save(out)
+            return {"path": str(out), "width": int(img.width), "height": int(img.height)}
+        except Exception:  # noqa: BLE001
+            return _yh_capture_window(int(hwnd), prefix)
+
     try:
         return _yh_capture_window(int(hwnd), prefix)
     except Exception:  # noqa: BLE001
@@ -2305,6 +2324,7 @@ def _yh_capture_window_screen(hwnd: int, prefix: str) -> dict[str, Any]:
     left, top, right, bottom = _rect(int(hwnd))
     try:
         from PIL import ImageGrab
+
         img = ImageGrab.grab(bbox=(left, top, right, bottom), all_screens=True)
         out = _yh_runtime_dir() / _yh_stamped(prefix)
         img.save(out)
@@ -2576,7 +2596,7 @@ def _yh_login_accounts_via_quote_dropdown(
         steps.append({"step": f"hover_trade_menu_{acct}", "hit": trade_hit, **hover_res})
         time.sleep(0.7)
 
-        dd_cap = _yh_capture_window_screen(hwnd, f"trade_dropdown_{acct}_hover")
+        dd_cap = _yh_capture_window_screen(hwnd, f"trade_dropdown_{acct}_hover", capture_overlay=True)
         dd_read = _yh_read_image(dd_cap["path"])
         dd_items = list(dd_read.get("items") or [])
         acct_hit = yh_find_dropdown_account_item(
@@ -2595,10 +2615,10 @@ def _yh_login_accounts_via_quote_dropdown(
             arrow_xy = [float(trade_hit["x"]) + arrow_dx, float(trade_hit["y"])]
             click_t = _yh_click_window(hwnd, arrow_xy)
             steps.append({"step": f"click_trade_arrow_{acct}", "hit": trade_hit, **click_t})
-            time.sleep(0.8)
 
-            # 若点击后直接触发默认账号自动登录并弹出面板，直接等待其完成登录即可
-            if _yh_enum_panels():
+            # 等待最多 3 秒观察是否直接触发默认账号自动登录并弹出面板，避免错过慢 1~2 秒才画出的面板
+            auto_panels = _wait_for(lambda: _yh_enum_panels(), 3.0, 0.4) or []
+            if auto_panels:
                 settled = _wait_panel_settled()
                 steps.append({
                     "step": f"panel_auto_opened_{acct}",
@@ -2609,7 +2629,7 @@ def _yh_login_accounts_via_quote_dropdown(
                     time.sleep(1.2)
                 continue
 
-            dd_cap2 = _yh_capture_window_screen(hwnd, f"trade_dropdown_{acct}_click")
+            dd_cap2 = _yh_capture_window_screen(hwnd, f"trade_dropdown_{acct}_click", capture_overlay=True)
             dd_read2 = _yh_read_image(dd_cap2["path"])
             dd_items2 = list(dd_read2.get("items") or [])
             acct_hit = yh_find_dropdown_account_item(
