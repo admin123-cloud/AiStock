@@ -12,7 +12,7 @@ import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import clickhouse_connect
@@ -412,6 +412,26 @@ def _safe_query(sql: str, params: dict[str, Any] | None = None, label: str = "")
         return []
 
 
+def _is_t_plus_1_share_pending(cell_date: str, latest_date: str, now_bj: datetime) -> bool:
+    """上交所 ETF 份额 T+1 早盘公布：最新待公布日在下一交易日 09:00 前判为 pending，超时未到则转 blocked。"""
+    if not cell_date or cell_date != latest_date:
+        return False
+    today_str = now_bj.strftime("%Y-%m-%d")
+    if cell_date >= today_str:
+        return True
+    if now_bj.weekday() >= 5:
+        return True
+    if now_bj.weekday() < 5 and (now_bj.hour, now_bj.minute) < (9, 0):
+        try:
+            delta_days = (now_bj.date() - date.fromisoformat(cell_date)).days
+        except ValueError:
+            return False
+        # 周一 09:00 前允许周五(+3天)尚在 T+1 公布窗口，周二~周五允许前一日(+1天)
+        if delta_days <= (3 if now_bj.weekday() == 0 else 1):
+            return True
+    return False
+
+
 def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
     now_bj = datetime.now(BJ_TZ)
     today_str = now_bj.strftime("%Y-%m-%d")
@@ -605,9 +625,16 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
         *,
         pending_today_until_ready: bool | None = None,
         always_pending_today_if_empty: bool = False,
+        t_plus_1_morning_release: bool = False,
         missing_items_fn=None,
     ) -> list[dict[str, Any]]:
         ready_today = after_postclose if pending_today_until_ready is None else pending_today_until_ready
+        # 若当天已有日历栏且尚未过早盘 09:00，T+1 份额待核对象指向前一个最近交易日
+        share_latest_target = (
+            dates[-2]
+            if (t_plus_1_morning_release and len(dates) >= 2 and dates[-1] == today_str and (now_bj.hour, now_bj.minute) < (9, 0))
+            else dates[-1]
+        )
         cells = []
         for d in dates:
             is_pending = (d > today_str) or (
@@ -615,6 +642,9 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
             )
             exp = expected_fn(d)
             act = actual_map.get(d, 0)
+            if t_plus_1_morning_release and act == 0 and (d == dates[-1] or d == share_latest_target):
+                if d >= today_str or _is_t_plus_1_share_pending(d, share_latest_target, now_bj):
+                    is_pending = True
             if is_pending and act == 0:
                 cov = None
                 st = "pending"
@@ -651,9 +681,9 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
     etf_all_n = len(etf_all_names)
     nt_etf_n = len(nt_etf_names)
 
-    # AR4.7 CleanDual 盘后评分快照可用性矩阵与周度特征巡检摘要（纯文件秒读，零 ML 依赖）
+    # AR4.8 CleanDual 盘后评分快照可用性矩阵与周度特征巡检摘要（纯文件秒读，零 ML 依赖）
     ar47_score_map: dict[str, int] = {}
-    _ar47_score_note = "AR4.7 盘后 CleanDual 6模型全市场打分快照（工作日 17:40 自动落盘，≥1000只达标，缺失自动 Fail-Closed 降级 AR4.6）"
+    _ar47_score_note = "AR4.8 盘后 CleanDual 6模型全市场打分快照（工作日 17:40 自动落盘，≥1000只达标，缺失自动 Fail-Closed 降级 AR4.6）"
     try:
         from services.mining.ar47_cleandual_service import ar47_scores_dir, get_ar47_ops_health_snapshot
 
@@ -669,7 +699,7 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
         _w_txt = "周巡检健康" if _wh is True else ("周巡检告警" if _wh is False else "待周巡检")
         _cov_txt = f"{_cov}%" if _cov is not None else "—"
         _ar47_score_note = (
-            f"AR4.7 盘后 CleanDual 评分快照（模型 {_mv} · 覆盖 {_ops_h.get('liq200_count') or '—'}只 · "
+            f"AR4.8 盘后 CleanDual 评分快照（模型 {_mv} · 覆盖 {_ops_h.get('liq200_count') or '—'}只 · "
             f"最低特征覆盖 {_cov_txt} · {_w_txt}；缺失自动降级 AR4.6）"
         )
     except Exception:
@@ -716,13 +746,14 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
                 lambda _: nt_etf_n,
                 ok_threshold=1.0,
                 always_pending_today_if_empty=True,
+                t_plus_1_morning_release=True,
                 missing_items_fn=_missing_from_universe(etf_share_sets, nt_etf_names),
             ),
         },
         {
             "id": "ar4_macro_daily",
             "group": "g3_strategy",
-            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向）",
+            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.8）",
             "label": "宏观 ERP & 10Y 中美债",
             "note": "stock.ar4_macro_daily（沪深300 PE/ERP、中债10Y/2Y、美债10Y、国家队持仓分位）每日 1 条",
             "cells": _build_cells(
@@ -735,7 +766,7 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
         {
             "id": "ar4_southbound_daily",
             "group": "g3_strategy",
-            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.7）",
+            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.8）",
             "label": "港股通南向资金净买",
             "note": "stock.ar4_southbound_daily（20日南向净买港科滤网开关）每日 1 条",
             "cells": _build_cells(
@@ -748,8 +779,8 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
         {
             "id": "ar47_cleandual_scores",
             "group": "g3_strategy",
-            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.7）",
-            "label": "AR4.7 CleanDual 盘后评分",
+            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.8）",
+            "label": "AR4.8 CleanDual 盘后评分",
             "note": _ar47_score_note,
             "cells": _build_cells(
                 ar47_score_map,
