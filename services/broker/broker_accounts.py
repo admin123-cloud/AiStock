@@ -78,17 +78,41 @@ def _parse_iso_dt(value: Any) -> Optional[datetime]:
 def _pick_best_account_raw(
     root: Path, account_id: str
 ) -> tuple[Optional[dict[str, Any]], Optional[str], Optional[dict[str, Any]]]:
-    """优先读分账号 latest_<acct>.json；若其未采集成功，则兼容回退单账号 latest.json（仅限同账号）。
+    """优先读分账号 latest_<acct>.json；若其未采集成功，先按时间倒序回溯最近一份成功的 read_multi_*.json，
+    最后才比较 legacy latest.json（按 generated_at 取最新有效快照，绝不因单次同步失败倒退回远古历史持仓）。
 
     返回 (selected_raw, source_file, failed_latest_raw)：
-    当发生回退时，failed_latest_raw 保留本次 latest_<acct>.json 的失败摘要供前端诚实透出。
+    当存在晚于快照的失败同步记录时，failed_latest_raw 保留失败摘要供前端诚实透出。
     """
     per_acct_path = root / f"latest_{account_id}.json"
     per_acct = _read_json_safe(per_acct_path)
+    err_doc = _read_json_safe(root / f"last_sync_error_{account_id}.json")
     if per_acct is not None:
         ra = _extract_read_payload(per_acct)
         if ra and ra.get("funds_read_ok"):
-            return per_acct, per_acct_path.name, None
+            # 若存在更晚的同步失败记录，保留其摘要透出但绝不替换健康快照
+            failed_hint = None
+            if isinstance(err_doc, dict):
+                snap_dt = _parse_iso_dt(ra.get("generated_at") or per_acct.get("generated_at"))
+                err_dt = _parse_iso_dt(err_doc.get("generated_at") or (err_doc.get("switch") or {}).get("generated_at"))
+                if err_dt is None or snap_dt is None or err_dt >= snap_dt:
+                    failed_hint = err_doc
+            return per_acct, per_acct_path.name, failed_hint
+
+    # 回溯候选：收集最近成功的 read_multi_*.json 与 legacy latest.json，严格按 generated_at 取最新有效快照
+    candidates: list[tuple[datetime, dict[str, Any], str]] = []
+    for mp in sorted(root.glob("read_multi_*.json"), reverse=True)[:15]:
+        mdoc = _read_json_safe(mp)
+        if not isinstance(mdoc, dict):
+            continue
+        sub = (mdoc.get("accounts") or {}).get(account_id)
+        if not isinstance(sub, dict):
+            continue
+        ra_m = _extract_read_payload(sub)
+        if ra_m and ra_m.get("funds_read_ok"):
+            dt_m = _parse_iso_dt(ra_m.get("generated_at") or mdoc.get("generated_at")) or datetime.min.replace(tzinfo=BJ_TZ)
+            candidates.append((dt_m, sub, mp.name))
+            break  # 按文件名时间倒序，首份有效即最新
 
     legacy_path = root / "latest.json"
     legacy = _read_json_safe(legacy_path)
@@ -96,11 +120,17 @@ def _pick_best_account_raw(
         ra_leg = _extract_read_payload(legacy)
         leg_acct = (ra_leg or {}).get("account") or legacy.get("account_requested")
         if leg_acct == account_id and ra_leg and ra_leg.get("funds_read_ok"):
-            return legacy, legacy_path.name, per_acct
+            dt_l = _parse_iso_dt(ra_leg.get("generated_at") or legacy.get("generated_at")) or datetime.min.replace(tzinfo=BJ_TZ)
+            candidates.append((dt_l, legacy, legacy_path.name))
+
+    if candidates:
+        candidates.sort(key=lambda x: x[0], reverse=True)
+        _, best_raw, best_src = candidates[0]
+        return best_raw, best_src, (per_acct or err_doc)
 
     if per_acct is not None:
-        return per_acct, per_acct_path.name, None
-    return None, None, None
+        return per_acct, per_acct_path.name, err_doc
+    return None, None, err_doc
 
 
 def get_account_detail(account_id: str, *, root: Optional[Path] = None) -> dict[str, Any]:

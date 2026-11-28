@@ -1169,7 +1169,8 @@ def run_multi_account_task(
                         "read_account": None,
                     }
                     per_account[acct] = switch_failed_entry
-                    _write_named_report(out_dir, f"latest_{acct}.json", switch_failed_entry)
+                    # 防覆盖铁律：切号/登录失败绝不覆写已有的健康 latest_<acct>.json，改为单独落盘失败诊断文件
+                    _write_named_report(out_dir, f"last_sync_error_{acct}.json", switch_failed_entry)
                     break
                 # 切号成功或内部发送了 F12 产生真实键鼠注入后，动态等待空闲达标再进入采集阶段
                 sw_steps = switch_rep.get("steps") or []
@@ -1256,7 +1257,14 @@ def run_multi_account_task(
                 "read_account": read_rep,
             }
             per_account[acct] = entry
-            _write_named_report(out_dir, f"latest_{acct}.json", entry)
+            # 防覆盖铁律：仅当真实读回有效资金快照(funds_read_ok=True)时才更新 latest_<acct>.json；
+            # 同步失败最多不更新，绝不抹掉上次健康持仓！
+            if bool(read_rep.get("funds_read_ok")):
+                _write_named_report(out_dir, f"latest_{acct}.json", entry)
+                err_fp = out_dir / f"last_sync_error_{acct}.json"
+                err_fp.unlink(missing_ok=True)
+            else:
+                _write_named_report(out_dir, f"last_sync_error_{acct}.json", entry)
             break
 
     post_sync_minimize: Optional[dict[str, Any]] = None
