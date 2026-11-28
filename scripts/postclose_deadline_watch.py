@@ -71,6 +71,25 @@ def _to_bj(now: Optional[datetime]) -> datetime:
     return now.astimezone(BEIJING_TZ)
 
 
+def _read_json_with_retry(path: Path, *, retries: int = 3, delay_sec: float = 0.25) -> Any:
+    """带短重试的 JSON 读取，规避 Windows Docker bind mount 跨容器写盘瞬间的短暂空读/半截 JSON 误报。"""
+    import time as _time
+
+    last_exc: Optional[Exception] = None
+    for idx in range(max(1, retries)):
+        try:
+            raw = path.read_text(encoding="utf-8")
+            if not raw.strip():
+                raise ValueError("empty json file")
+            return json.loads(raw)
+        except Exception as exc:  # noqa: BLE001
+            last_exc = exc
+            if idx + 1 < retries:
+                _time.sleep(delay_sec)
+    assert last_exc is not None
+    raise last_exc
+
+
 def inspect_postclose_deadlines(
     *,
     control_root: Path,
@@ -124,7 +143,7 @@ def inspect_postclose_deadlines(
         )
     else:
         try:
-            hb_data = json.loads(hb_path.read_text(encoding="utf-8"))
+            hb_data = _read_json_with_retry(hb_path)
             hb_at = _to_bj(datetime.fromisoformat(str(hb_data["heartbeat_at"])))
             age = (now_bj - hb_at).total_seconds()
             if age > max_heartbeat_age_sec:
@@ -171,7 +190,7 @@ def inspect_postclose_deadlines(
         return emitted
 
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
+        state = _read_json_with_retry(state_path)
         if not isinstance(state, dict):
             raise ValueError("state not dict")
     except Exception:
