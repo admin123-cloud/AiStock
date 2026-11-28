@@ -1258,6 +1258,7 @@ export interface G3BacktestCurvePoint {
   lowvol: number
   panic_etf: number
   retired_mw04: number
+  ar48?: number
   ar47?: number
   ar46?: number
   ar45_l3b?: number
@@ -1349,7 +1350,7 @@ export interface G3BacktestTradesResponse {
   generated_at?: string
   base_capital_yuan?: number
   period?: { start: string; end: string; trade_days: number }
-  strategy: 'ar47' | 'ar46' | string
+  strategy: 'ar48' | 'ar47' | 'ar46' | string
   strategy_label?: string
   strategies_meta: Record<string, { id: string; label: string; summary: G3BacktestTradeSummary }>
   summary: G3BacktestTradeSummary
@@ -1363,7 +1364,7 @@ export interface G3BacktestTradesResponse {
 }
 
 export const getG3BacktestTrades = (params: {
-  strategy?: 'ar47' | 'ar46'
+  strategy?: 'ar48' | 'ar47' | 'ar46'
   leg?: string
   outcome?: string
   year?: string
@@ -1391,6 +1392,7 @@ export interface G3AR3Config {
   enable_cleandual_offensive?: boolean
   cleandual_alpha?: number
   enable_panic_whitebox?: boolean
+  etf_vol_target_pct?: number
   updated_at?: string | null
   note?: string
 }
@@ -1636,6 +1638,9 @@ export interface G3AR3DualCoreRadarResponse {
     etf_core_mode?: string
     etf_core_label?: string
     etf_total_budget_pct?: number
+    etf_vol_target_pct?: number
+    vol_parked_pct?: number
+    vol_parked_mode?: 'none' | 'bond_park' | 'f3_cash_park' | string
     stock_budget_active_pct?: number
     panic_triggered?: boolean
     is_panic_ab?: boolean

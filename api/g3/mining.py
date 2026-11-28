@@ -304,7 +304,7 @@ def post_rebuild_mining_backtest_report() -> dict[str, Any]:
 
 @router.get("/backtest-trades")
 def get_ar47_ar46_historical_trades(
-    strategy: str = "ar47",
+    strategy: str = "ar48",
     leg: str = "all",
     outcome: str = "all",
     year: str = "",
@@ -312,7 +312,7 @@ def get_ar47_ar46_historical_trades(
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
-    """返回 AR4.7 / AR4.6 物理单账户历史回测逐笔交易明细（支持策略切换、策略腿/盈亏/年份/关键词筛选与分页）。"""
+    """返回 AR4.8 / AR4.7 / AR4.6 物理单账户历史回测逐笔交易明细（支持策略切换、策略腿/盈亏/年份/关键词筛选与分页）。"""
     try:
         return get_ar47_ar46_backtest_trades(
             strategy=strategy,
@@ -365,12 +365,13 @@ class AR3ConfigUpdateRequest(BaseModel):
     enable_cleandual_offensive: bool | None = None
     cleandual_alpha: float | None = Field(default=None, ge=0.0, le=1.2)
     enable_panic_whitebox: bool | None = None
+    etf_vol_target_pct: float | None = Field(default=None, ge=0.0, le=50.0)
     note: str | None = None
 
 
 @router.post("/ar3/config")
 def post_ar3_dual_core_config(req: AR3ConfigUpdateRequest) -> dict[str, Any]:
-    """Scoped-write：随行情赚钱效应一键热切换 AR4.7 个股主引擎、ETF 核心、国家队动态股仓与 CleanDual/冰点白盒热回滚开关。"""
+    """Scoped-write：随行情赚钱效应一键热切换 AR4.8 个股主引擎、ETF 核心、AllVol 波动控仓、国家队动态股仓与热回滚开关。"""
     try:
         cfg = save_ar3_config(
             active_stock_mode=req.active_stock_mode,
@@ -381,6 +382,7 @@ def post_ar3_dual_core_config(req: AR3ConfigUpdateRequest) -> dict[str, Any]:
             enable_cleandual_offensive=req.enable_cleandual_offensive,
             cleandual_alpha=req.cleandual_alpha,
             enable_panic_whitebox=req.enable_panic_whitebox,
+            etf_vol_target_pct=req.etf_vol_target_pct,
             note=req.note,
         )
     except ValueError as exc:

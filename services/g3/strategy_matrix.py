@@ -279,19 +279,19 @@ def build_strategy_matrix(
     coach_metrics = coach.get("metrics") if isinstance(coach.get("metrics"), Mapping) else {}
     r40 = _load_r40_shadow_progress(tracker_dir)
 
-    # 组装三条策略腿的健康度与实时状态（统一 AR4.7 终版口径）
+    # 组装三条策略腿的健康度与实时状态（统一 AR4.8 终版口径）
     offense_status = "active" if regime == "offensive" else "halted"
     offense_status_label = (
-        "AR4.7 进攻期开放（国家队分位动态 0/35/50/65%）"
+        "AR4.8 进攻期开放（国家队分位动态 0/35/50/65%）"
         if regime == "offensive"
         else "非进攻期锁仓 0%（仅作备选观察）"
     )
 
     defense_status = "active"
     defense_status_label = (
-        "进攻期承接剩余资金（A股宽基Top2）"
+        "进攻期承接剩余资金（A股宽基Top2，不缩放）"
         if regime == "offensive"
-        else "非进攻期 100% 承接（风险调整Top2逆波 + 南向港科滤网）"
+        else "非进攻期 100% 承接（AllVol_18% 波动控仓 + 风险调整Top2 + 南向港科滤网）"
     )
 
     t_pnl = attr.get("t_trade_pnl")
@@ -309,8 +309,8 @@ def build_strategy_matrix(
     legs = [
         {
             "leg_id": "offense",
-            "name": "进攻核 · AR4.7 基本面业绩 × 趋势 (AB混合)",
-            "role": "仅右侧进攻期启动：按国家队250日分位动态调节股仓(0/35/50/65%)，F3A+F2A交替填4槽（单行业限1只，-10%硬止损）",
+            "name": "进攻核 · AR4.8 基本面业绩 × CleanDual 主升",
+            "role": "仅右侧进攻期启动：按国家队250日分位动态调节股仓(0/35/50/65%)，CleanDual重排F3A+F2A填4槽（单行业限1只，-10%硬止损）",
             "target_pct": effective_alloc["offense_pct"],
             "base_pct": base_alloc["offense_pct"],
             "status": offense_status,
@@ -318,20 +318,20 @@ def build_strategy_matrix(
             "contracts_count": len(by_leg["offense"]),
             "contracts": by_leg["offense"],
             "action_route": "/g3/mainwave",
-            "action_label": "查看 AR4.7 双雷达与排雷",
+            "action_label": "查看 AR4.8 双雷达与排雷",
             "feedback_note": (
-                "AR4.7 核心15只ETF物理单账户实证：4年 +359.6%、年化 +47.9%、回撤 19.1%、卡玛 2.52、OOS +16.7% / OOS回撤 11.0%。"
+                "AR4.8 完整物理单账户实证：4年 +430.5%(DD 16.7%, Calmar 3.20) · 7年 +535.7%(DD 20.2%, Calmar 1.52) · 2026熊市OOS +33.1%。"
                 + (
                     " 当前处于非进攻期，个股预算锁死 0%，严禁开新个股仓。"
                     if regime != "offensive"
-                    else " 当前处于进攻期，按 AR4.7 双核执行单择优填槽（支持一键切换 L4 赚钱效应自动热切）。"
+                    else " 当前处于进攻期，按 AR4.8 执行单择优填槽（支持一键切换 L4 赚钱效应自动热切）。"
                 )
             ),
         },
         {
             "leg_id": "defense_etf",
-            "name": "压舱核 · AR4.7 风险调整 Top2 逆波 ETF",
-            "role": "15只6大类场内ETF（A股宽基/红利/黄金/豆粕商品/纳指标普/恒科/国债）+ 极端冰点企稳反抽",
+            "name": "压舱核 · AR4.8 AllVol_18% 跨资产逆波 ETF",
+            "role": "15只6大类场内ETF + AllVol_18% 全池无差别波动率控仓（超额波动自动泊入十年国债/F3现金）+ 极端冰点30m白盒50%护航",
             "target_pct": effective_alloc["defense_etf_pct"],
             "base_pct": base_alloc["defense_etf_pct"],
             "status": defense_status,
@@ -339,9 +339,9 @@ def build_strategy_matrix(
             "contracts_count": len(by_leg["defense_etf"]),
             "contracts": by_leg["defense_etf"],
             "action_route": "/g3/desk",
-            "action_label": "前往 AR4.7 作战台查看今日目标ETF",
+            "action_label": "前往 AR4.8 作战台查看今日目标ETF",
             "feedback_note": (
-                "进攻期配置 A 股最强宽基 Top2 承接剩余资金；非进攻期 100% 切入非 A 股风险调整 Top2 逆波组合 + 南向港科滤网；极端冰点企稳自动触发 60% 双创反抽 + 40% 避险。"
+                "进攻期配置 A 股最强宽基 Top2 承接剩余资金（不缩放）；非进攻期 100% 切入 AllVol_18% 跨资产逆波组合 + 南向港科滤网；极端冰点 30m 确认触发 50% 透明白盒真龙 + 50% AllVol_18% 避险底仓。"
             ),
         },
         {
@@ -358,7 +358,7 @@ def build_strategy_matrix(
             "action_label": "前往作战台处理底仓",
             "feedback_note": (
                 f"近窗做T净额={t_pnl if t_pnl is not None else '—'}；"
-                + ("请优先按 AR4.7 执行单清退破止损/非目标个股再谈做T。" if stop_viol > 0 else "盘中 15 分钟哨兵自动盯紧 -10% 硬止损与冰点信号。")
+                + ("请优先按 AR4.8 执行单清退破止损/非目标个股再谈做T。" if stop_viol > 0 else "盘中 15 分钟哨兵自动盯紧 -10% 硬止损与冰点信号。")
             ),
         },
     ]

@@ -33,6 +33,8 @@ from utils.common.paths import runtime_path
 BJ_TZ = timezone(timedelta(hours=8))
 
 SAFE_BOND_CODE = "511260.SH"
+BOND_ETF_CODES = frozenset({SAFE_BOND_CODE, "511090.SH"})
+DEFAULT_ETF_VOL_TARGET_PCT = 18.0
 HK_TECH_ETF_CODES = frozenset({"513180.SH", "513050.SH"})
 CORE_CROSS_ASSET_CLASSES = ("cn_broad", "cn_dividend", "gold", "commodity", "overseas", "bond")
 VALID_STOCK_MODES = ("ab_blend", "auto_lag_me20", "f2a_trend", "f3a_pullback")
@@ -41,14 +43,14 @@ F3A_MAX_DD_FROM_HIGH20_PCT = -20.0  # F3A 极端 A 字杀尾部风控护栏（20
 
 STOCK_MODE_META: dict[str, dict[str, Any]] = {
     "ab_blend": {
-        "label": "AB 混合（AR4.7 CleanDual 主力）",
-        "short_label": "AB 混合（AR4.7 CleanDual）",
-        "desc": "AR4.7 冠军主力：进攻期叠加 Purged 正交双引擎 CleanDual(base60_mse+v2_ranker, a=0.60) 重排 F3A+F2A 真龙；冰点<=18%经30m确认采用透明双因子白盒(PIT_ROE+负5日量价相关)半仓切入10万可执行Top4；5年100%零泄露盲测 +507.3% · 7年 +557.6% · 2026熊市OOS +28.8%",
+        "label": "AB 混合（AR4.8 CleanDual 主力）",
+        "short_label": "AB 混合（AR4.8 CleanDual）",
+        "desc": "AR4.8 现役主力：进攻期叠加 Purged 正交双引擎 CleanDual(base60_mse+v2_ranker, a=0.60) 重排 F3A+F2A 真龙；冰点<=18%经30m确认采用透明双因子白盒(PIT_ROE+负5日量价相关)半仓切入10万可执行Top4；非进攻防守腿升级 AllVol_18% 全池无差别波动率控仓，7年收益 +535.7%、最大回撤压至 20.2%（Calmar 1.52）",
     },
     "auto_lag_me20": {
-        "label": "AR4.7-L4 赚钱效应自动热切（低回撤版）",
-        "short_label": "L4 赚钱效应自动切（回撤14.4%）",
-        "desc": "严格按近20日已闭合5日实现赚钱效应差（±1.5%）自动切换 F2A/F3A/AB，大幅压低回撤并拉升卡玛比率",
+        "label": "AR4.8-L4 赚钱效应自动热切（低回撤版）",
+        "short_label": "L4 赚钱效应自动切（低回撤）",
+        "desc": "严格按近20日已闭合5日实现赚钱效应差（±1.5%）自动切换 F2A/F3A/AB，配合 AllVol_18% 大幅压低回撤并拉升卡玛比率",
     },
     "f2a_trend": {
         "label": "F2A 业绩趋势主升优先",
@@ -64,9 +66,9 @@ STOCK_MODE_META: dict[str, dict[str, Any]] = {
 
 ETF_MODE_META: dict[str, dict[str, Any]] = {
     "regime_focus": {
-        "label": "AR4.7 风险调整Top2逆波 + 南向港科滤网 + 冰点50%避险",
-        "short_label": "AR4.7 风险调整Top2逆波",
-        "desc": "进攻期配 A 股强势宽基 Top2；非进攻常规期 100% 配非 A 股风险调整 Top2 逆波 ETF（南向港科滤网）；极端冰点 30m 确认时配 50% 避险 ETF 护航 50% 透明白盒 AB 真龙",
+        "label": "AR4.8 AllVol_18% 全池波动率控仓 + 南向港科滤网 + 冰点50%避险",
+        "short_label": "AR4.8 AllVol_18% 逆波控仓",
+        "desc": "进攻期配 A 股强势宽基 Top2（不缩放）；非进攻常规期 100% 配非 A 股风险调整 Top2 逆波 ETF，并全池无差别执行 AllVol_18% 波动率目标控仓（vol20>18% 自动缩仓泊入十年国债/F3现金）；极端冰点 30m 确认时配 50% 避险 ETF 护航 50% 透明白盒 AB 真龙",
     },
     "risk_adj_mom": {
         "label": "#02 全市场5大类跨资产分散 Top2",
@@ -97,7 +99,7 @@ def _config_path() -> Path:
 
 
 def load_ar3_config() -> dict[str, Any]:
-    """读取持久化的 AR4.7 双核主引擎配置（默认启用 CleanDual 进攻双引擎 + 冰点透明白盒，支持 1 秒热回滚至 AR4.6）。"""
+    """读取持久化的 AR4.8 双核主引擎配置（CleanDual 进攻 + 冰点白盒 + AllVol_18% 波动控仓，支持 1 秒热回滚至 AR4.7/AR4.6）。"""
     default_cfg: dict[str, Any] = {
         "active_stock_mode": "ab_blend",
         "etf_core_mode": "regime_focus",
@@ -107,8 +109,9 @@ def load_ar3_config() -> dict[str, Any]:
         "enable_cleandual_offensive": True,
         "cleandual_alpha": 0.60,
         "enable_panic_whitebox": True,
+        "etf_vol_target_pct": DEFAULT_ETF_VOL_TARGET_PCT,
         "updated_at": None,
-        "note": "AR4.7 默认实盘定型：CleanDual 进攻双引擎(a=0.60) + 冰点30m透明白盒(ROE+负5日量价) + 核心跨资产ETF",
+        "note": "AR4.8 现役定型：AllVol_18% 防守波动率控仓 + CleanDual 进攻双引擎(a=0.60) + 冰点30m透明白盒 + 核心跨资产ETF",
     }
     p = _config_path()
     if not p.exists():
@@ -125,6 +128,9 @@ def load_ar3_config() -> dict[str, Any]:
         cd_on = bool(raw.get("enable_cleandual_offensive", True))
         cd_alpha = float(raw.get("cleandual_alpha", 0.60))
         pwb_on = bool(raw.get("enable_panic_whitebox", True))
+        raw_vt = raw.get("etf_vol_target_pct")
+        vt_pct = float(DEFAULT_ETF_VOL_TARGET_PCT if raw_vt is None else raw_vt)
+        vt_pct = max(0.0, min(50.0, round(vt_pct, 1)))
         return {
             "active_stock_mode": sm if sm in VALID_STOCK_MODES else "ab_blend",
             "etf_core_mode": em if em in VALID_ETF_MODES else "regime_focus",
@@ -134,6 +140,7 @@ def load_ar3_config() -> dict[str, Any]:
             "enable_cleandual_offensive": cd_on,
             "cleandual_alpha": max(0.0, min(1.5, round(cd_alpha, 2))),
             "enable_panic_whitebox": pwb_on,
+            "etf_vol_target_pct": vt_pct,
             "updated_at": raw.get("updated_at"),
             "note": str(raw.get("note") or default_cfg["note"]),
         }
@@ -151,9 +158,10 @@ def save_ar3_config(
     enable_cleandual_offensive: Optional[bool] = None,
     cleandual_alpha: Optional[float] = None,
     enable_panic_whitebox: Optional[bool] = None,
+    etf_vol_target_pct: Optional[float] = None,
     note: Optional[str] = None,
 ) -> dict[str, Any]:
-    """热更新 AR4.7 主引擎配置（含 CleanDual / 冰点白盒 1 秒热回滚开关）并失效内存缓存。"""
+    """热更新 AR4.8 主引擎配置（含 AllVol_18% / CleanDual / 冰点白盒 1 秒热回滚开关）并失效内存缓存。"""
     cur = load_ar3_config()
     if active_stock_mode is not None:
         if active_stock_mode not in VALID_STOCK_MODES:
@@ -175,6 +183,8 @@ def save_ar3_config(
         cur["cleandual_alpha"] = max(0.0, min(1.5, round(float(cleandual_alpha), 2)))
     if enable_panic_whitebox is not None:
         cur["enable_panic_whitebox"] = bool(enable_panic_whitebox)
+    if etf_vol_target_pct is not None:
+        cur["etf_vol_target_pct"] = max(0.0, min(50.0, round(float(etf_vol_target_pct), 1)))
     if note is not None:
         cur["note"] = str(note).strip()
     cur["updated_at"] = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
@@ -211,8 +221,9 @@ def _build_etf_radar(
     stock_budget_cap_pct: int,
     panic_signal: Optional[Mapping[str, Any]] = None,
     sb_net_20d_yi: float = 0.0,
+    etf_vol_target_pct: float = DEFAULT_ETF_VOL_TARGET_PCT,
 ) -> dict[str, Any]:
-    """从 stock.etf_kline_daily 计算 14 只跨资产 ETF 最新动量与 AR4.5-L3b 今日目标配置。"""
+    """从 stock.etf_kline_daily 计算 15 只跨资产 ETF 最新动量与 AR4.8（AllVol_18%）今日目标配置。"""
     since_90 = (datetime.now(BJ_TZ) - timedelta(days=100)).strftime("%Y-%m-%d")
     try:
         cls_sql = ",".join(f"'{c}'" for c in CORE_CROSS_ASSET_CLASSES)
@@ -321,11 +332,13 @@ def _build_etf_radar(
     is_panic_ab = bool(panic_triggered and not is_offensive)
     etf_total_budget_pct = (100 - stock_budget_cap_pct) if is_offensive else (50 if is_panic_ab else 100)
 
-    # 计算 ETF 子篮子内部归一化权重（总和 = 100%，再按 etf_total_budget_pct 折算账户绝对权重）
+    # 计算 ETF 子篮子内部归一化权重（总和 = 100% 或扣减 F3 现金缓冲，再按 etf_total_budget_pct 折算账户绝对权重）
     norm_targets: list[tuple[str, float, str]] = []
     decision_headline = ""
     fallback_mode = "normal"
-    cash_defense_pct = 0
+    cash_defense_pct = 0.0
+    vol_parked_pct = 0.0
+    vol_parked_mode = "none"
 
     def _apply_f3_fallback(scene_label: str, bond_reason: str, bond_headline: str) -> None:
         """F3 分层兜底：全池均不达标时，若 511260 20日动量仍 > 0 则用十年国债；否则切纯现金/逆回购/短融避险。"""
@@ -338,7 +351,7 @@ def _build_etf_radar(
             decision_headline = bond_headline
         else:
             fallback_mode = "cash_defense"
-            cash_defense_pct = etf_total_budget_pct
+            cash_defense_pct = float(etf_total_budget_pct)
             decision_headline = (
                 f"🛡️ {scene_label}且十年国债(511260) 20日动量亦转负（{bond_r20:+.2f}% ≤ 0），"
                 f"触发 F3 分层避险：ETF 预算 {etf_total_budget_pct}% 保持空仓现金 / 国债逆回购 / 短融货基，暂不硬买破位国债。"
@@ -354,33 +367,99 @@ def _build_etf_radar(
         total_iv = sum(ivs)
         return [iv / total_iv for iv in ivs]
 
+    def _apply_allvol_defense(
+        items: list[dict[str, Any]],
+        weights: list[float],
+        reason_builder: Any,
+    ) -> list[tuple[str, float, str]]:
+        """AR4.8 AllVol_18% 全防守池无差别波动率目标控仓（仅控非利率债资产；超额波动泊入 511260 或 F3 现金）。"""
+        nonlocal vol_parked_pct, vol_parked_mode, cash_defense_pct
+        vt = float(etf_vol_target_pct or 0.0)
+        if vt <= 0.0:
+            return [(it["ts_code"], w, reason_builder(it, w, 1.0)) for it, w in zip(items, weights)]
+
+        merged_w: dict[str, float] = {}
+        merged_reasons: dict[str, list[str]] = {}
+        order: list[str] = []
+        park_w = 0.0
+
+        def _add_entry(ts_code: str, add_w: float, rsn: str) -> None:
+            if ts_code not in merged_w:
+                merged_w[ts_code] = 0.0
+                merged_reasons[ts_code] = []
+                order.append(ts_code)
+            merged_w[ts_code] += add_w
+            if rsn and rsn not in merged_reasons[ts_code]:
+                merged_reasons[ts_code].append(rsn)
+
+        for item, w in zip(items, weights):
+            ts_c = str(item["ts_code"])
+            is_bond = (item.get("asset_class") == "bond") or (ts_c in BOND_ETF_CODES)
+            if is_bond:
+                _add_entry(ts_c, w, reason_builder(item, w, 1.0))
+                continue
+            v_pct = max(5.0, float(item.get("vol_20d_pct") or 20.0))
+            mult = min(1.0, vt / v_pct)
+            scaled_w = w * mult
+            _add_entry(ts_c, scaled_w, reason_builder(item, scaled_w, mult))
+            park_w += w * (1.0 - mult)
+
+        if park_w > 0.01:
+            vol_parked_pct = round(park_w * etf_total_budget_pct, 1)
+            bond_info = by_ts.get(SAFE_BOND_CODE)
+            bond_r20 = float(bond_info.get("ret_20d_pct") or 0.0) if bond_info else -1.0
+            if bond_info and bond_r20 > 0.0:
+                vol_parked_mode = "bond_park"
+                _add_entry(
+                    SAFE_BOND_CODE,
+                    park_w,
+                    f"AllVol_{vt:g}% 超额波动泊入十年国债（{vol_parked_pct:.1f}%账户仓 · 511260 20d {bond_r20:+.2f}%>0）",
+                )
+            else:
+                vol_parked_mode = "f3_cash_park"
+                cash_defense_pct = round(cash_defense_pct + park_w * etf_total_budget_pct, 1)
+
+        return [(c, merged_w[c], "；".join(merged_reasons[c])) for c in order if merged_w[c] > 1e-4]
+
     if is_panic_ab:
-        # AR4.7 核心升级：极端冰点 30m 确认 -> 50% 透明双因子白盒 AB_BLEND 真龙（个股腿）+ 50% 非A股逆波避险 ETF（本 ETF 腿）
+        # AR4.8 冰点期：50% 透明双因子白盒 AB_BLEND 真龙（个股腿）+ 50% AllVol_18% 避险 ETF（本 ETF 腿）
         def_top = _pick(non_cn, "ar45_score", 2, False)
         if def_top:
             ws = _inv_vol_weights(def_top)
-            for item, w in zip(def_top, ws):
-                norm_targets.append((item["ts_code"], w, "AR4.7 冰点期 50% 非A股避险底仓（护航 50% 透明白盒真龙）"))
-            names_txt = " + ".join(f"{x['name']} {w*50:.0f}%" for x, w in zip(def_top, ws))
+            applied = _apply_allvol_defense(
+                def_top,
+                ws,
+                lambda it, _w, mult: (
+                    f"AR4.8 冰点期 50% 非A股避险底仓（护航透明白盒真龙"
+                    + (f" · AllVol_{etf_vol_target_pct:g}% 缩仓x{mult:.2f}" if mult < 0.999 else "")
+                    + "）"
+                ),
+            )
+            norm_targets.extend(applied)
+            names_txt = " + ".join(
+                f"{(by_ts.get(c) or {}).get('name', c)} {w * etf_total_budget_pct:.0f}%"
+                for c, w, _ in applied
+            )
+            cash_note = f" + 现金/逆回购 {cash_defense_pct:.0f}%" if cash_defense_pct > 0 else ""
             decision_headline = (
-                f"⚡ AR4.7 极端冰点 30m 确认触发：半仓 50% 切入透明双因子白盒 Top4 抗跌真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
-                f" + 50% 非 A 股避险底仓「{names_txt}」（严禁 T+1 高开≥+2% 追买）。"
+                f"⚡ AR4.8 极端冰点 30m 确认触发：半仓 50% 切入透明双因子白盒 Top4 抗跌真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
+                f" + 50% AllVol_{etf_vol_target_pct:g}% 避险底仓「{names_txt}{cash_note}」（严禁 T+1 高开≥+2% 追买）。"
             )
         else:
             _apply_f3_fallback(
-                "⚡ AR4.7 极端冰点期（半仓个股+半仓避险）全部非A股资产未达标",
-                "AR4.7 冰点期 50% 十年国债避险底仓",
-                "⚡ AR4.7 极端冰点 30m 确认触发：半仓 50% 切入透明双因子白盒 Top4 抗跌真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
+                "⚡ AR4.8 极端冰点期（半仓个股+半仓避险）全部非A股资产未达标",
+                "AR4.8 冰点期 50% 十年国债避险底仓",
+                "⚡ AR4.8 极端冰点 30m 确认触发：半仓 50% 切入透明双因子白盒 Top4 抗跌真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
                 " + 50% 十年国债ETF 避险底仓（严禁 T+1 高开≥+2% 追买）。",
             )
     elif etf_core_mode == "regime_focus":
-        # AR4.7 实证冠军：进攻期配 A股宽基 Top2；非进攻期配非A股风险调整动量 Top2 逆波动加权 + 南向港科滤网
+        # AR4.8 现役：进攻期配 A股宽基 Top2（不缩放）；非进攻期配非A股风险调整 Top2 + AllVol_18% 控仓 + 南向港科滤网
         if is_offensive:
             cn_top = _pick(cn_broad, "ret_20d_pct", 2, False)
             if cn_top:
                 w_each = 1.0 / len(cn_top)
                 for item in cn_top:
-                    norm_targets.append((item["ts_code"], w_each, "AR4.7 进攻期 · A股宽基20日动量 Top2"))
+                    norm_targets.append((item["ts_code"], w_each, "AR4.8 进攻期 · A股宽基20日动量 Top2（不缩放）"))
                 decision_headline = (
                     f"当前处于 A 股进攻期：个股预算 {stock_budget_cap_pct}%（CleanDual 进攻选股 + 日收盘-10%宽追踪死拿，未满槽闲置现金归入 ETF），"
                     f"ETF 底仓配置 A 股最强宽基 Top{len(cn_top)}。"
@@ -388,10 +467,18 @@ def _build_etf_radar(
             else:
                 def_top = _pick(non_cn, "ar45_score", 2, False)
                 if def_top:
-                    for item, w in zip(def_top, _inv_vol_weights(def_top)):
-                        norm_targets.append((item["ts_code"], w, "A股宽基动量未达标，切非A股风险调整 Top2 逆波"))
-                    names_txt = " + ".join(f"{x['name']}({w*100:.0f}%)" for x, w in zip(def_top, _inv_vol_weights(def_top)))
-                    decision_headline = f"A 股宽基未达标，ETF 暂切非 A 股风险调整 Top2 逆波：{names_txt}。"
+                    ws = _inv_vol_weights(def_top)
+                    applied = _apply_allvol_defense(
+                        def_top,
+                        ws,
+                        lambda it, _w, mult: (
+                            "A股宽基动量未达标，切非A股风险调整 Top2 逆波"
+                            + (f"（AllVol_{etf_vol_target_pct:g}% x{mult:.2f}）" if mult < 0.999 else "")
+                        ),
+                    )
+                    norm_targets.extend(applied)
+                    names_txt = " + ".join(f"{(by_ts.get(c) or {}).get('name', c)}({w*100:.0f}%)" for c, w, _ in applied)
+                    decision_headline = f"A 股宽基未达标，ETF 暂切非 A 股风险调整逆波：{names_txt}。"
                 else:
                     _apply_f3_fallback(
                         "A 股宽基与非 A 股资产均未站上 MA20",
@@ -402,20 +489,36 @@ def _build_etf_radar(
             def_top = _pick(non_cn, "ar45_score", 2, False)
             if def_top:
                 ws = _inv_vol_weights(def_top)
-                for item, w in zip(def_top, ws):
-                    sb_note = " · 南向+25%共振" if item.get("sb_boosted") else ""
-                    norm_targets.append((
-                        item["ts_code"],
-                        w,
-                        f"AR4.7 非进攻期 · 风险调整Top{len(def_top)}逆波配权(20d波动{item['vol_20d_pct']}%{sb_note})",
-                    ))
-                names_txt = " + ".join(f"{x['name']} {w*100:.0f}%" for x, w in zip(def_top, ws))
+                applied = _apply_allvol_defense(
+                    def_top,
+                    ws,
+                    lambda it, _w, mult: (
+                        f"AR4.8 非进攻期 · 风险调整逆波(20d波动{it['vol_20d_pct']}%"
+                        + (f" · AllVol_{etf_vol_target_pct:g}% 缩仓x{mult:.2f}" if mult < 0.999 else "")
+                        + (" · 南向+25%共振" if it.get("sb_boosted") else "")
+                        + ")"
+                    ),
+                )
+                norm_targets.extend(applied)
+                names_txt = " + ".join(
+                    f"{(by_ts.get(c) or {}).get('name', c)} {w * 100:.0f}%"
+                    for c, w, _ in applied
+                )
                 sb_hint = "（南向20日净流出，已自动拦截港科ETF）" if sb_net_20d_yi < 0 else (
                     f"（南向20日净买 +{sb_net_20d_yi:.0f}亿，港科享+25%顺风加权）" if sb_net_20d_yi >= 600 else ""
                 )
+                park_hint = (
+                    f"；触发 AllVol_{etf_vol_target_pct:g}% 超额波动保护，{vol_parked_pct:.1f}% 已自动泊入十年国债"
+                    if vol_parked_mode == "bond_park"
+                    else (
+                        f"；触发 AllVol_{etf_vol_target_pct:g}% 且国债动量转负，{cash_defense_pct:.1f}% 转入 F3 现金/逆回购"
+                        if vol_parked_mode == "f3_cash_park"
+                        else ""
+                    )
+                )
                 decision_headline = (
-                    f"AR4.7 非进攻期（{regime}）：18%~52% 半山腰个股硬锁 0%，"
-                    f"100% 切入非 A 股风险调整 Top{len(def_top)} 逆波组合「{names_txt}」{sb_hint}。"
+                    f"AR4.8 非进攻期（{regime}）：18%~52% 半山腰个股硬锁 0%，"
+                    f"100% 切入 AllVol_{etf_vol_target_pct:g}% 逆波组合「{names_txt}」{park_hint}{sb_hint}。"
                 )
             else:
                 _apply_f3_fallback(
@@ -462,13 +565,16 @@ def _build_etf_radar(
         "etf_core_mode": etf_core_mode,
         "etf_core_label": ETF_MODE_META[etf_core_mode]["label"],
         "etf_total_budget_pct": etf_total_budget_pct,
+        "etf_vol_target_pct": round(float(etf_vol_target_pct or 0.0), 1),
+        "vol_parked_pct": vol_parked_pct,
+        "vol_parked_mode": vol_parked_mode,
         "stock_budget_active_pct": stock_budget_cap_pct if is_offensive else (50 if is_panic_ab else 0),
         "panic_triggered": panic_triggered,
         "is_panic_ab": is_panic_ab,
         "sb_net_20d_yi": round(sb_net_20d_yi, 1),
         "sb_hk_status": sb_hk_status,
         "fallback_mode": fallback_mode,
-        "cash_defense_pct": cash_defense_pct,
+        "cash_defense_pct": round(float(cash_defense_pct), 1),
         "headline": decision_headline,
         "targets": targets,
         "universe": universe_sorted,
@@ -1293,7 +1399,8 @@ def build_ar3_dual_core_radar(
     cd_enabled = bool(cfg.get("enable_cleandual_offensive", True))
     cd_alpha = float(cfg.get("cleandual_alpha", 0.60))
     pwb_enabled = bool(cfg.get("enable_panic_whitebox", True))
-    cache_key = f"{regime}|{panic_flag}|{cfg['active_stock_mode']}|{cfg['etf_core_mode']}|{cfg['stock_budget_cap_pct']}|{dyn_enabled}|{cfg['max_slots']}|{cd_enabled}|{cd_alpha:.2f}|{pwb_enabled}"
+    etf_vt_pct = float(DEFAULT_ETF_VOL_TARGET_PCT if cfg.get("etf_vol_target_pct") is None else cfg.get("etf_vol_target_pct"))
+    cache_key = f"{regime}|{panic_flag}|{cfg['active_stock_mode']}|{cfg['etf_core_mode']}|{cfg['stock_budget_cap_pct']}|{dyn_enabled}|{cfg['max_slots']}|{cd_enabled}|{cd_alpha:.2f}|{pwb_enabled}|{etf_vt_pct:.1f}"
 
     now_mono = time.monotonic()
     if (
@@ -1335,6 +1442,7 @@ def build_ar3_dual_core_radar(
             stock_budget_cap_pct=effective_stock_cap,
             panic_signal=panic_signal,
             sb_net_20d_yi=sb_net_20d_yi,
+            etf_vol_target_pct=etf_vt_pct,
         )
         stock_radar = _scan_f2a_f3a_and_money_effect(
             active_stock_mode="ab_blend" if is_panic_ab_active else cfg["active_stock_mode"],
@@ -1351,13 +1459,21 @@ def build_ar3_dual_core_radar(
         cfg_with_eff = dict(cfg)
         cfg_with_eff["effective_stock_budget_cap_pct"] = stock_cap_for_scan if is_panic_ab_active else effective_stock_cap
         cfg_with_eff["dynamic_cap_reason"] = (
-            "AR4.7 极端冰点 30m 确认：透明双因子白盒(ROE+负5日量价)半仓切入 10 万可执行 Top4 真龙 + 50% 避险 ETF"
+            f"AR4.8 极端冰点 30m 确认：透明双因子白盒(ROE+负5日量价)半仓切入 10 万可执行 Top4 真龙 + 50% AllVol_{etf_vt_pct:g}% 避险 ETF"
             if is_panic_ab_active
             else str(macro_dec.get("cap_reason") or "")
         )
 
-        ar47_meta = (stock_radar.get("ar47_meta") or {}) if isinstance(stock_radar, Mapping) else {}
-        eff_ver = str(ar47_meta.get("strategy_version") or "AR4.7")
+        ar47_meta = dict((stock_radar.get("ar47_meta") or {}) if isinstance(stock_radar, Mapping) else {})
+        raw_ver = str(ar47_meta.get("strategy_version") or "AR4.7")
+        if raw_ver == "AR4.7" and etf_vt_pct > 0.0:
+            eff_ver = "AR4.8"
+            ar47_meta["strategy_version"] = "AR4.8"
+            ar47_meta["etf_vol_target_pct"] = round(etf_vt_pct, 1)
+        else:
+            eff_ver = raw_ver
+        if isinstance(stock_radar, dict):
+            stock_radar["ar47_meta"] = ar47_meta
 
         payload: dict[str, Any] = {
             "version": eff_ver,
@@ -1375,6 +1491,7 @@ def build_ar3_dual_core_radar(
                 {"id": k, **v} for k, v in ETF_MODE_META.items()
             ],
             "evidence": {
+                "ar48": {"cum_ret_pct": 535.7, "ann_ret_pct": 30.7, "max_dd_pct": 20.2, "sharpe": 1.41, "calmar": 1.52, "yr4_ret_pct": 430.5, "yr4_dd_pct": 16.7, "yr4_calmar": 3.20, "oos_pct": 33.1},
                 "ar47": {"cum_ret_pct": 557.58, "ann_ret_pct": 31.34, "max_dd_pct": 27.68, "sharpe": 1.35, "calmar": 1.13, "wf5yr_oos_pct": 507.32, "wf5yr_calmar": 2.32, "oos_pct": 28.77},
                 "ar46": {"cum_ret_pct": 432.73, "ann_ret_pct": 27.39, "max_dd_pct": 28.81, "sharpe": 1.21, "calmar": 0.95, "wf5yr_oos_pct": 395.72, "wf5yr_calmar": 2.00, "oos_pct": 25.17},
                 "ar45_l3b": {"cum_ret_pct": 281.55, "ann_ret_pct": 41.06, "max_dd_pct": 19.07, "sharpe": 1.64, "calmar": 2.15, "oos_pct": 8.48, "oos_dd_pct": 11.61},

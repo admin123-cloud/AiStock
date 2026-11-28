@@ -448,13 +448,13 @@ def _format_sell_wechat(
     ]
     next_hint = f"卖出回款后将自动衔接推送买单（{' + '.join(buy_hint_parts)}）" if buy_hint_parts else "卖出后保留现金防守"
 
-    title = f"【🔴 acct1·AR4.7 卖出】{name}({code}) {qty}股 @ {px_str}"
+    title = f"【🔴 acct1·AR4.8 卖出】{name}({code}) {qty}股 @ {px_str}"
     lines = [
-        f"- 账号：`acct1`（{acct['label']} · AR4.7 策略驱动）",
+        f"- 账号：`acct1`（{acct['label']} · AR4.8 策略驱动）",
         f"- 操作：**卖出 {qty} 股** `{code}` {name}" + (f"（总可卖 {full_sh} 股，平稳步长分批）" if full_sh > qty else "（清仓可用）"),
         f"- 盘口参考：`{px_str}`{chg_str}，预计回款 `{amt:,.2f}` 元",
         f"- 时间：`{now_str}`｜当前大盘：`{plan['regime_label']}`",
-        f"- 策略理由：{order.get('reason') or 'AR4.7 调仓卖出'}",
+        f"- 策略理由：{order.get('reason') or 'AR4.8 调仓卖出'}",
         f"- 卖后预计可用现金：`{est_cash_after:,.2f}` 元｜{next_hint}",
         f"- 提示：打开 https://stock.aistock3.fun/g3/desk 可直接「一键填单至同花顺（prefill_only）」并点「登记已成交」校准账本；也可直接回复「acct1 已卖 {code} {qty}股 @ 均价」。",
     ]
@@ -487,14 +487,14 @@ def _format_buy_wechat(
     chg_str = f"（当日 {pct_chg:+.2f}%）" if pct_chg is not None else ""
     ma20_str = f"｜盘中站稳 MA20(`{ma20:.3f}`)" if (is_etf and ma20 and live_px >= ma20) else ""
 
-    title = f"【🟢 acct1·AR4.7 买入】{name}({code}) {qty}股 @ {px_str}"
+    title = f"【🟢 acct1·AR4.8 买入】{name}({code}) {qty}股 @ {px_str}"
     lines = [
-        f"- 账号：`acct1`（{acct['label']} · AR4.7 策略驱动）",
+        f"- 账号：`acct1`（{acct['label']} · AR4.8 策略驱动）",
         f"- 操作：**买入 {qty} 股** `{code}` {name}（目标占比 `{order.get('target_weight_pct', 0)}%`）",
         f"- 盘口参考：`{px_str}`{chg_str}，预计金额 `{amt:,.2f}` 元｜参考止损：`{stop_str}`",
         f"- 买入红线：跌破 `{min_str}`（{min_reason}）｜涨超 `{max_str}` 谨慎追高",
         f"- 时间：`{now_str}`｜当前大盘：`{plan['regime_label']}`{ma20_str}",
-        f"- 策略理由：{order.get('reason') or 'AR4.7 目标配置建仓'}",
+        f"- 策略理由：{order.get('reason') or 'AR4.8 目标配置建仓'}",
         f"- 买后预计剩余现金：`{rem_cash:,.2f}` 元｜账户总资产：`{float(acct['total_assets']):,.2f}` 元",
         f"- 提示：打开 https://stock.aistock3.fun/g3/desk 可直接「一键填单至同花顺（prefill_only）」并点「登记已成交」同步账本；也可直接回复「acct1 已买 {code} {qty}股 @ 均价」。",
     ]
@@ -551,7 +551,7 @@ def run_acct1_advisor(
             f"  • {leg['label']}：{leg['count']} 只，市值 `{leg['market_value']:,.0f}` 元，浮盈 `{leg['floating_profit']:+,.2f}` 元"
             for leg in (rev.get("legs") or [])
         ]
-        title = f"【📊 acct1·AR4.7 日终复盘】{trade_date}"
+        title = f"【📊 acct1·AR4.8 日终复盘】{trade_date}"
         body = "\n".join([
             f"- 账号：`acct1`（{acct['label']}）",
             f"- 总资产：`{acct['total_assets']:,.2f}` 元｜现金 `{acct['available_cash']:,.2f}`｜仓位 `{acct['position_pct']}%`",
@@ -986,8 +986,8 @@ def run_acct1_advisor(
         ]
         # 提取 acct2 副号（方案 A：AR4.7 纯 ETF 镜像，零个股）实盘现状与规则，同步纳入规则快照与 AI 播报上下文
         ar47_meta = ((radar.get("stock_radar") or {}).get("ar47_meta") or {}) if isinstance(radar, Mapping) else {}
-        strat_ver = str(ar47_meta.get("strategy_version") or "AR4.7")
-        ar47_leg_desc = str(ar47_meta.get("reason") or ("AR4.7 冰点透明白盒 / CleanDual 双核" if not ar47_meta.get("fallback_to_ar46") else "AR4.7 已触发降级回退 AR4.6"))
+        strat_ver = str(ar47_meta.get("strategy_version") or "AR4.8")
+        ar47_leg_desc = str(ar47_meta.get("reason") or ("AR4.8 AllVol_18% + CleanDual / 冰点白盒" if not ar47_meta.get("fallback_to_ar46") else "AR4.8 触发个股降级回退 AR4.6"))
         acct2_info: dict[str, Any] = {}
         acct2_line = ""
         try:

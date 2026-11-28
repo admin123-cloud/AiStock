@@ -141,7 +141,7 @@ def _fetch_hs300_close_map(start_date: str) -> dict[str, float]:
 
 
 def _load_ar45_backtest_curve_map() -> dict[str, float]:
-    """从已落盘的历史回测报告读取 AR4.7 理想净值点位映射（按日期前向填充使用，兼容回退 AR4.7/AR4.5）。"""
+    """从已落盘的历史回测报告读取 AR4.8 理想净值点位映射（按日期前向填充使用，兼容回退 AR4.7/AR4.6/AR4.5）。"""
     rp = runtime_path("mining_runs") / "ar1_historical_backtest_latest.json"
     doc = _read_json_safe(rp)
     if not isinstance(doc, Mapping):
@@ -149,7 +149,9 @@ def _load_ar45_backtest_curve_map() -> dict[str, float]:
     out: dict[str, float] = {}
     for pt in doc.get("curve_points") or []:
         if isinstance(pt, Mapping) and pt.get("date"):
-            val = pt.get("ar47")
+            val = pt.get("ar48")
+            if val is None:
+                val = pt.get("ar47")
             if val is None:
                 val = pt.get("ar46")
             if val is None:

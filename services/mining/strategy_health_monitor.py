@@ -719,7 +719,7 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     dominant_tags = [c["winner_60d"] for c in style_cards if abs(c["ret_60d_pct"]) >= 2.0][:3]
     style_summary = (
         f"近 60 个交易日市场主导赚钱方式：【{' · '.join(dominant_tags) if dominant_tags else '风格均衡拉锯'}】；"
-        f"与现役 AR4.7（景气成长趋势 + 冰点反抽）契合度 {ar47_style_fit}/100。"
+        f"与现役 AR4.8（AllVol_18% + CleanDual + 冰点反抽）契合度 {ar47_style_fit}/100。"
     )
 
     # 汇总 B1. 滚动 40 日 / 20 日 RankIC
@@ -743,14 +743,18 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     else:
         latest_ic40, latest_ic20, ic_pos_ratio_40, ic_series, ic_light = 0.0, 0.0, 0.0, [], "unknown"
 
-    # 汇总 B2. AR4.7 现役净值 vs B0 防守底座滚动 60日 / 120日超额
+    # 汇总 B2. AR4.8 现役净值 vs B0 防守底座滚动 60日 / 120日超额
     bt_path = runtime_path("mining_runs") / "ar1_historical_backtest_latest.json"
     ar47_nav = pd.Series(dtype=np.float64)
     if bt_path.is_file():
         try:
             bt_doc = json.loads(bt_path.read_text(encoding="utf-8"))
             pts = bt_doc.get("curve_points") or []
-            ar47_map = {str(p["date"]): float(p["ar47"]) for p in pts if p.get("date") and p.get("ar47") is not None}
+            ar47_map = {
+                str(p["date"]): float(p["ar48"] if p.get("ar48") is not None else p["ar47"])
+                for p in pts
+                if isinstance(p, dict) and p.get("date") and (p.get("ar48") is not None or p.get("ar47") is not None)
+            }
             ar47_nav = pd.Series({d: ar47_map[d] for d in eval_dates if d in ar47_map}, dtype=np.float64)
         except Exception:
             ar47_nav = pd.Series(dtype=np.float64)
@@ -796,7 +800,8 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     if ledger_path.is_file():
         try:
             ld_doc = json.loads(ledger_path.read_text(encoding="utf-8"))
-            ar47_trades = list(((ld_doc.get("strategies") or {}).get("ar47") or {}).get("trades") or [])
+            strats_d = ld_doc.get("strategies") or {}
+            ar47_trades = list(((strats_d.get("ar48") or strats_d.get("ar47")) or {}).get("trades") or [])
         except Exception:
             ar47_trades = []
     pf_stats = compute_rolling_pf_stats(ar47_trades, window=15)
@@ -844,8 +849,8 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     ar47_aligned = ar47_nav.reindex(eval_dates).ffill().bfill() if not ar47_nav.empty else b0_nav.copy()
     bench_defs = [
         ("b0_defense", "B0 跨资产低波防御池（逃生舱基准）", "0%个股 · 国债/黄金/红利/美股双均线 + 32%波动护栏", b0_nav, "baseline", b0_holdings),
-        ("ar47_nohk_etf", "AR4.7 防守ETF（剔港科优化版）", "0%个股 · 剔港科/中概 + 单MA20 + 5日轮动 + F3兜底", ar47_nohk_nav, "defense_alt", ar47_nohk_holdings),
-        ("ar47_live", "AR4.7 现役主力（CleanDual+冰点白盒）", "成长趋势双引擎 + 极端冰点30m透明白盒 + 核心ETF", ar47_aligned, "active", []),
+        ("ar47_nohk_etf", "AR4.7 剔港科防守ETF（对照版）", "0%个股 · 剔港科/中概 + 单MA20 + 5日轮动 + F3兜底", ar47_nohk_nav, "defense_alt", ar47_nohk_holdings),
+        ("ar47_live", "AR4.8 现役主力（AllVol_18%+CleanDual+冰点白盒）", "AllVol_18% 防守波动控仓 + CleanDual 成长趋势 + 极端冰点30m白盒", ar47_aligned, "active", []),
         ("bench_core_lowvol", "替补 1 · 大中盘质量红利低波", "AR5.0-Core 风格 · PIT高ROE + 低波稳健 + MA60多头", core_nav, "bench", []),
         ("bench_rev_smart", "替补 2 · 中小盘缩量锁筹反转", "SmartMoney 隔夜吸筹/日内洗盘 + 缩量背离 + 剔除高换手", rev_nav, "bench", []),
         ("mkt_equal_weight", "全市场 A 股等权参照", "活跃可交易全市场等权平均表现", eq_nav, "market", []),

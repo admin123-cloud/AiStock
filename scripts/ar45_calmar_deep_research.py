@@ -189,6 +189,7 @@ def simulate_ar45_physical(
     etf_policy: str = "regime_focus_top1",
     erp_active_exit: bool = False,
     etf_vol_target: float | None = None,
+    etf_vol_target_def_only: bool = True,
     stock_profit_lock_trigger: float | None = None,
     stock_profit_lock_trail: float = 0.06,
     southbound_hk_filter: bool = False,
@@ -278,8 +279,8 @@ def simulate_ar45_physical(
         else:
             weights = {c: 1.0 / len(cands) for c, _, _ in cands}
 
-        # 波动率目标控仓（Moreira-Muir）：若选中高波 ETF（如恒科/纳指 20日年化波动 > target），超额波动仓位泊入 10 年国债
-        if etf_vol_target is not None and etf_vol_target > 0:
+        # 波动率目标控仓（Moreira-Muir）：AllVol_18% 仅在非进攻防守腿对非国债 ETF 生效，绝不缩放进攻期 A 股宽基
+        if (not is_off or not etf_vol_target_def_only) and etf_vol_target is not None and etf_vol_target > 0:
             scaled: dict[str, float] = {}
             bond_add = 0.0
             for c, w in weights.items():

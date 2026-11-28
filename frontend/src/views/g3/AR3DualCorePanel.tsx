@@ -94,7 +94,7 @@ export default function AR3DualCorePanel({
       onRadarUpdated?.(res)
     } catch (e) {
       const err = e as { response?: { data?: { detail?: string } }; message?: string }
-      setError(err.response?.data?.detail || err.message || '加载 AR4.7 双核雷达失败')
+      setError(err.response?.data?.detail || err.message || '加载 AR4.8 双核雷达失败')
     } finally {
       setLoading(false)
     }
@@ -303,7 +303,7 @@ export default function AR3DualCorePanel({
             {mode === 'signals_full' ? '📡 跨资产 ETF 与双核选股雷达' : '⚡ AI 动态决策与持仓执行'}
           </span>
           <Badge color={radar?.ar47_status?.fallback_to_ar46 ? 'red' : 'amber'}>
-            {radar?.version || 'AR4.7'}
+            {radar?.version || 'AR4.8'}
           </Badge>
           {radar?.ar47_status?.panic_whitebox_active && (
             <Badge color="blue">冰点白盒(ROE+负5日量价)</Badge>
@@ -354,7 +354,7 @@ export default function AR3DualCorePanel({
 
       {radar && cfg && (
         <div className="mt-3 space-y-4">
-          {/* AR4.7 实时策略引擎状态与盘后模型健康栏 */}
+          {/* AR4.8 实时策略引擎状态与盘后模型健康栏 */}
           {radar.ar47_status && (
             <div
               className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
@@ -365,9 +365,9 @@ export default function AR3DualCorePanel({
             >
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold text-amber-300">
-                  {radar.ar47_status.fallback_to_ar46 ? '🚨 策略已安全降级：' : '🧠 AR4.7 引擎实况：'}
+                  {radar.ar47_status.fallback_to_ar46 ? '🚨 策略已安全降级：' : '🧠 AR4.8 引擎实况：'}
                 </span>
-                <span>{radar.ar47_status.reason || 'AR4.7 双核就绪'}</span>
+                <span>{radar.ar47_status.reason || 'AR4.8 双核就绪'}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-zinc-300">
                 {radar.ar47_status.model_version && (
@@ -553,7 +553,7 @@ export default function AR3DualCorePanel({
                 <span>
                   🎯 当前生效配置：
                   <b className="text-amber-300">{cfg.active_stock_mode}</b> +{' '}
-                  <b className="text-cyan-300">{etf?.etf_core_label || 'AR4.7 Top2逆波'}</b>
+                  <b className="text-cyan-300">{etf?.etf_core_label || 'AR4.8 Top2逆波'}</b>
                 </span>
                 {etf?.headline && <span className="text-zinc-400">· {etf.headline}</span>}
               </div>
@@ -612,17 +612,37 @@ export default function AR3DualCorePanel({
                           : 'border-zinc-700 bg-zinc-950/70 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
                       }`}
                     >
-                      {opt.id === 'regime_focus' ? 'AR4.7 风险调整Top2逆波' : '#02 全天候跨类分散Top2'}
+                      {opt.id === 'regime_focus' ? `AR4.8 AllVol_${Number(cfg.etf_vol_target_pct ?? 18)}% 逆波` : '#02 全天候跨类分散Top2'}
                     </button>
                   )
                 })}
               </div>
             </div>
 
-            {/* AR4.7 1 秒热回滚开关（CleanDual 进攻重排 / 冰点透明白盒） */}
+            {/* AR4.8 1 秒热回滚开关（AllVol_18% 波动控仓 / CleanDual 进攻 / 冰点透明白盒） */}
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-800/80 pt-2.5">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-amber-300">AR4.7 增量引擎（1秒热回滚）：</span>
+                <span className="font-semibold text-amber-300">AR4.8 增量引擎（1秒热回滚）：</span>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => {
+                    const curVt = Number(cfg.etf_vol_target_pct ?? 18)
+                    void handleSwitchConfig(
+                      { etf_vol_target_pct: curVt > 0 ? 0 : 18 },
+                      curVt > 0 ? '关闭AllVol(回退AR4.7)' : '开启AllVol_18%(AR4.8)'
+                    )
+                  }}
+                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${
+                    Number(cfg.etf_vol_target_pct ?? 18) > 0
+                      ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                      : 'border-zinc-700 bg-zinc-950/70 text-zinc-400'
+                  }`}
+                >
+                  {Number(cfg.etf_vol_target_pct ?? 18) > 0
+                    ? `● AllVol_${Number(cfg.etf_vol_target_pct ?? 18)}% 波动控仓 ON`
+                    : '○ AllVol 波动控仓已关（AR4.7）'}
+                </button>
                 <button
                   type="button"
                   disabled={saving}
@@ -712,6 +732,12 @@ export default function AR3DualCorePanel({
                   今日 ETF 资金预算：{etf?.etf_total_budget_pct ?? 100}%
                   {radar.is_offensive ? '（含个股未满槽闲置现金）' : '（非进攻期满额承接）'}
                 </Badge>
+                {Number(etf?.etf_vol_target_pct ?? 18) > 0 && (
+                  <Badge color="emerald">
+                    AllVol_{Number(etf?.etf_vol_target_pct ?? 18)}% 控仓
+                    {(etf?.vol_parked_pct ?? 0) > 0 ? ` · 超额波动${etf?.vol_parked_pct}%泊入${etf?.vol_parked_mode === 'f3_cash_park' ? 'F3现金' : '国债'}` : ''}
+                  </Badge>
+                )}
                 {etf?.latest_date && (
                   <span className="font-mono text-[11px] text-zinc-400">数据截止 {etf.latest_date}</span>
                 )}
@@ -894,7 +920,7 @@ export default function AR3DualCorePanel({
           <div className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-4 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-base font-bold text-white">🎯 AR4.7 基本面业绩 × CleanDual / 冰点白盒双选股雷达</span>
+                <span className="text-base font-bold text-white">🎯 AR4.8 基本面业绩 × CleanDual / 冰点白盒双选股雷达</span>
                 <Badge color={radar.is_offensive ? 'emerald' : 'red'}>
                   {radar.is_offensive
                     ? `进攻期开放 · 个股预算 ${cfg.stock_budget_cap_pct}%（${cfg.max_slots}槽，每行业限1只）`
@@ -1001,7 +1027,7 @@ export default function AR3DualCorePanel({
                       <TableRow>
                         <TableHeader>槽位 / 来源</TableHeader>
                         <TableHeader>标的 & 行业</TableHeader>
-                        <TableHeader>AR4.7 因子归因</TableHeader>
+                        <TableHeader>AR4.8 因子归因</TableHeader>
                         <TableHeader>现价 / 当日 / 20日</TableHeader>
                         <TableHeader>公告日 & 业绩</TableHeader>
                         <TableHeader>排雷情况</TableHeader>

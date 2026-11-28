@@ -34,13 +34,13 @@ const LEG_OPTIONS = [
 ]
 
 export function AR47HistoricalTradesCard({
-  title = 'AR4.7 / AR4.6 历史回测逐笔交易明细（物理单账户零杠杆）',
+  title = 'AR4.8 / AR4.7 / AR4.6 历史回测逐笔交易明细（物理单账户零杠杆）',
   reloadToken = 0,
 }: {
   title?: string
   reloadToken?: number
 }) {
-  const [strategy, setStrategy] = useState<'ar47' | 'ar46'>('ar47')
+  const [strategy, setStrategy] = useState<'ar48' | 'ar47' | 'ar46'>('ar48')
   const [leg, setLeg] = useState<string>('all')
   const [outcome, setOutcome] = useState<string>('all')
   const [year, setYear] = useState<string>('all')
@@ -86,6 +86,7 @@ export function AR47HistoricalTradesCard({
     void load()
   }, [load, reloadToken])
 
+  const meta48 = data?.strategies_meta?.ar48?.summary
   const meta47 = data?.strategies_meta?.ar47?.summary
   const meta46 = data?.strategies_meta?.ar46?.summary
   const fs = data?.filtered_summary
@@ -114,16 +115,31 @@ export function AR47HistoricalTradesCard({
           <button
             type="button"
             onClick={() => {
+              setStrategy('ar48')
+              setPage(1)
+            }}
+            className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
+              strategy === 'ar48'
+                ? 'border-amber-400/80 bg-amber-500/20 text-amber-200 shadow-sm'
+                : 'border-zinc-700 bg-zinc-900/70 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
+            }`}
+          >
+            ★ AR4.8 现役主策略
+            {meta48 ? ` (${meta48.total_trades}笔 · 胜${meta48.win_rate_pct}%)` : ''}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
               setStrategy('ar47')
               setPage(1)
             }}
             className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
               strategy === 'ar47'
-                ? 'border-amber-400/80 bg-amber-500/20 text-amber-200 shadow-sm'
+                ? 'border-blue-400/80 bg-blue-500/20 text-blue-200 shadow-sm'
                 : 'border-zinc-700 bg-zinc-900/70 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
             }`}
           >
-            ★ AR4.7 现役主策略
+            AR4.7 升级前对照
             {meta47 ? ` (${meta47.total_trades}笔 · 胜${meta47.win_rate_pct}%)` : ''}
           </button>
           <button
@@ -138,7 +154,7 @@ export function AR47HistoricalTradesCard({
                 : 'border-zinc-700 bg-zinc-900/70 text-zinc-400 hover:border-zinc-500 hover:text-zinc-200'
             }`}
           >
-            AR4.6 升级前对照
+            AR4.6 历史对照
             {meta46 ? ` (${meta46.total_trades}笔 · 胜${meta46.win_rate_pct}%)` : ''}
           </button>
         </div>

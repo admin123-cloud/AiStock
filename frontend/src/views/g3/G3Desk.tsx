@@ -125,7 +125,7 @@ export default function G3Desk() {
   return (
     <div className="flex w-full flex-col gap-4">
       <PageHeader
-        title="G3 AR4.7 实战交易台"
+        title="G3 AR4.8 实战交易台"
         subtitle={`主力账号 ct1曾 · 交易日 ${data?.trade_date || '—'}`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
@@ -189,7 +189,7 @@ export default function G3Desk() {
         </div>
       )}
 
-      {/* 1. 大盘择时总闸门（双栏结构化：左=当前周期与判断依据，右=AR4.7持仓依据与实盘核对） */}
+      {/* 1. 大盘择时总闸门（双栏结构化：左=当前周期与判断依据，右=AR4.8持仓依据与实盘核对） */}
       {gate && (() => {
         const src = gate.sources
         const breadthPct = src.breadth?.above_ma20_pct
@@ -229,14 +229,14 @@ export default function G3Desk() {
         const stockCompliant = actualStockPct <= stockTargetPct + 2.0
 
         const phaseExplain = isOff
-          ? 'AR4.7 五态「主升进攻窗」：宽基趋势、市场宽度与情绪共振，允许按国家队分位动态配股。'
+          ? 'AR4.8 五态「主升进攻窗」：宽基趋势、市场宽度与情绪共振，允许按国家队分位动态配股。'
           : isPanicAb
-            ? 'AR4.7 五态「极端冰点 30m 触发」：宽度 ≤ 18% 且创业板+中证1000 30m K线右侧确认，临时开放 50% 半仓切入 10 万可执行 AB 真龙。'
+            ? 'AR4.8 五态「极端冰点 30m 触发」：宽度 ≤ 18% 且创业板+中证1000 30m K线右侧确认，临时开放 50% 半仓切入 10 万可执行 AB 真龙。'
             : inPanicWatch
-              ? 'AR4.7 五态「防守退潮 · 已入冰点戒备」：宽度已 ≤ 18%，待 10:30~14:30 任一根 30m K线（创业板+中证1000双收阳且日内均涨 ≥+0.80%）首次达标即刻触发，暂保持 0% 个股待命。'
+              ? 'AR4.8 五态「防守退潮 · 已入冰点戒备」：宽度已 ≤ 18%，待 10:30~14:30 任一根 30m K线（创业板+中证1000双收阳且日内均涨 ≥+0.80%）首次达标即刻触发，暂保持 0% 个股待命。'
               : gate.regime === 'defensive'
-                ? 'AR4.7 五态「防守退潮浪」：趋势向下或宽度跌破防守线，严防主跌浪，个股硬锁 0%。'
-                : 'AR4.7 五态「横盘平衡期」：未达连续 3 日主升进攻门槛，18%~52% 半山腰个股硬锁 0%，改由跨资产 ETF 稳赚底薪。'
+                ? 'AR4.8 五态「防守退潮浪」：趋势向下或宽度跌破防守线，严防主跌浪，个股硬锁 0%；防守 ETF 启用 AllVol_18% 等波降仓。'
+                : 'AR4.8 五态「横盘平衡期」：未达连续 3 日主升进攻门槛，18%~52% 半山腰个股硬锁 0%，改由跨资产 ETF + AllVol_18% 稳赚底薪。'
 
         return (
           <Card
@@ -449,7 +449,7 @@ export default function G3Desk() {
                     ],
                     series: [
                       {
-                        name: 'AR4.7 策略目标',
+                        name: 'AR4.8 策略目标',
                         type: 'pie',
                         radius: ['42%', '70%'],
                         center: ['25%', '56%'],
@@ -555,7 +555,7 @@ export default function G3Desk() {
         )
       })()}
 
-      {/* 2. 绝对核心主视图：AR4.7 今日买卖执行单 + 宏观 5 卡仪表盘（精简模式，15只ETF与选股明细已迁至 /g3/signals，AI 10m 直播与参谋已独立至 /g3/ai-live） */}
+      {/* 2. 绝对核心主视图：AR4.8 今日买卖执行单 + 宏观 5 卡仪表盘（精简模式，15只ETF与选股明细已迁至 /g3/signals，AI 10m 直播与参谋已独立至 /g3/ai-live） */}
       <AR3DualCorePanel
         mode="desk_compact"
         externalRadar={radar}

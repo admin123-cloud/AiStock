@@ -123,12 +123,12 @@ def generate_premarket_brief(
         cap_pct = 100.0  # AR4.7 物理单账户零杠杆：进攻期按国家队分位动态调节股仓(0/35/50/65%)，非进攻期 0%股+100%非A股Top2逆波ETF
 
         alloc_line = (
-            f"AR3-F基本面个股 {stock_cap}%({stock_mode}) + AR4.7跨资产ETF {100 - stock_cap}%(含闲置现金)"
+            f"AR4.8 主升个股 {stock_cap}%({stock_mode}) + A股宽基ETF {100 - stock_cap}%(含闲置现金)"
             if is_offensive and stock_cap > 0
             else (
-                "ERP极贵逃顶阀(<5%)触发 -> AR3-F个股 0% + AR4.7避险ETF 100%"
+                "ERP极贵逃顶阀(<5%)触发 -> AR4.8个股 0% + AllVol_18% 避险ETF 100%"
                 if is_offensive and stock_cap <= 0
-                else "AR3-F个股 0%(锁仓禁开) + AR4.7非A股风险调整Top2逆波ETF 100%(含冰点反抽)"
+                else "AR4.8 个股 0%(锁仓禁开) + AllVol_18% 非A股逆波ETF 100%(含冰点30m白盒)"
             )
         )
         macro_line = None
@@ -144,7 +144,7 @@ def generate_premarket_brief(
             )
 
         checklist: list[str] = [
-            f"【AR4.7 总控】大盘={regime_label}｜主力账号 {acct.get('label')}（总资产 ¥{acct.get('total_assets', 0):,.0f}｜可用 ¥{acct.get('available_cash', 0):,.0f}｜现仓位 {actual_pct}%）",
+            f"【AR4.8 总控】大盘={regime_label}｜主力账号 {acct.get('label')}（总资产 ¥{acct.get('total_assets', 0):,.0f}｜可用 ¥{acct.get('available_cash', 0):,.0f}｜现仓位 {actual_pct}%）",
             f"【目标配额】{alloc_line}",
         ]
         if sells:
@@ -170,10 +170,10 @@ def generate_premarket_brief(
 
         turnover_str = f"{tf['forecast_trillion']}万亿" if tf.get("forecast_trillion") is not None else "—"
         lines = [
-            f"⚡ 【AR4.7 盘前终极战报 & 买卖单 · {d_str}】",
+            f"⚡ 【AR4.8 盘前终极战报 & 买卖单 · {d_str}】",
             f"■ 主力账号：{acct.get('label') or acct.get('display_name') or acct.get('account_id', 'acct1')}｜总资产 ¥{float(acct.get('total_assets') or 0):,.0f}｜可用 ¥{float(acct.get('available_cash') or 0):,.0f}｜现仓位 {actual_pct}%",
             f"■ 大盘五态：{regime_label}｜上证趋势={idx.get('confirmed_regime') or '—'}（连{idx.get('streak_days') or 0}日）｜涨停{mood.get('limit_up_count', '—')}/跌停{mood.get('limit_down_count', '—')}｜成交额={turnover_str}",
-            f"■ AR4.7 配额：{alloc_line}",
+            f"■ AR4.8 配额：{alloc_line}",
         ]
         if macro_line:
             lines.append(f"■ 国家队与ERP：{macro_line}")
@@ -203,7 +203,7 @@ def generate_premarket_brief(
                 "waterline_advice": alloc_line,
             },
             "core_themes": [],
-            "themes_title": "AR4.7 终极双核目标配置",
+            "themes_title": "AR4.8 终极三腿目标配置",
             "active_strategy_name": active_strat_name,
             "top_picks": [],
             "ar3_summary": {

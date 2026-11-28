@@ -764,7 +764,8 @@ def compile_ar3_rebalance_plan(
                         "qdii_notice": None,
                     }
 
-    rem_etf_budget = max(0.0, etf_budget_pct - sum(frozen_etf_weights.values()))
+    cash_defense_pct = max(0.0, float(etf_radar.get("cash_defense_pct") or 0.0))
+    rem_etf_budget = max(0.0, etf_budget_pct - cash_defense_pct - sum(frozen_etf_weights.values()))
     rem_bw_sum = sum(
         float(item.get("basket_weight_pct") or 0.0) / 100.0
         for item in etf_targets
@@ -798,9 +799,9 @@ def compile_ar3_rebalance_plan(
             "ma10": float(item["ma10"]) if item.get("ma10") else None,
             "stop_loss_price": stop_px,
             "reason": (
-                "AR4.7 冰点战役期间冻结防守 ETF 现有底仓（防短期比例缩放无意义换手）"
+                "AR4.8 冰点战役期间冻结防守 ETF 现有底仓（防短期比例缩放无意义换手）"
                 if c6 in frozen_etf_weights
-                else str(item.get("reason") or "AR4.7 跨资产 ETF 轮动目标")
+                else str(item.get("reason") or "AR4.8 跨资产 ETF 轮动目标")
             ),
             "source_label": str(item.get("asset_class_label") or "跨资产ETF"),
             "notice_date": None,
@@ -1682,7 +1683,7 @@ def format_ar3_plan_wechat_markdown(plan: Mapping[str, Any]) -> str:
     me = plan.get("money_effect_20d") or {}
 
     lines = [
-        f"⚡ **AR4.7 今日最终买卖单 ({plan.get('date')})**",
+        f"⚡ **AR4.8 今日最终买卖单 ({plan.get('date')})**",
         f"• 主力账号：{acct.get('label')}（总资产 ¥{acct.get('total_assets', 0):,.0f}｜可用 ¥{acct.get('available_cash', 0):,.0f}｜现仓位 {acct.get('position_pct', 0)}%）",
         f"• 大盘五态：**{plan.get('regime_label')}**｜个股模式：`{cfg.get('active_stock_mode')}`｜ETF底座：`{cfg.get('etf_core_mode')}`",
         "",

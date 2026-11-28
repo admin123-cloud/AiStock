@@ -208,7 +208,7 @@ export default function G3StrategyHealth() {
     <div className="space-y-6 pb-10">
       <PageHeader
         title="市场风格显微镜 · 策略生命体征心电图"
-        subtitle="实时量化监测当下市场赚钱方式、现役 AR4.7 是否发生跨周期 Alpha 衰变，并同步记账正交模拟替补席（零干扰实盘）"
+        subtitle="实时量化监测当下市场赚钱方式、现役 AR4.8 是否发生跨周期 Alpha 衰变，并同步记账正交模拟替补席（零干扰实盘）"
         actions={
           <div className="flex items-center gap-3">
             {data && (
@@ -246,7 +246,7 @@ export default function G3StrategyHealth() {
                 <span>黄灯: <strong className="text-amber-300">{data.verdict.yellow_count}</strong></span>
                 <span>·</span>
                 <span>
-                  AR4.7 风格契合度: <strong className="text-sky-300">{data.market_style.ar47_style_fit_score} / 100</strong>
+                  AR4.8 风格契合度: <strong className="text-sky-300">{data.market_style.ar47_style_fit_score} / 100</strong>
                 </span>
               </div>
             </div>
@@ -257,7 +257,7 @@ export default function G3StrategyHealth() {
           {/* Section B: 策略生命体征心电图（4大硬核监控指标） */}
           <section className="space-y-4">
             <div>
-              <SectionTitle title="B. AR4.7 策略生命体征心电图（4 大先行早筛与熔断指标）" />
+              <SectionTitle title="B. AR4.8 策略生命体征心电图（4 大先行早筛与熔断指标）" />
               <p className="mt-1 text-xs text-zinc-400">
                 绝不等账户亏掉 20% 才后知后觉：盯死因子预测力 RankIC、相对 B0 防守逃生舱超额、近期闭环 PF 与实盘滑点
               </p>
@@ -363,7 +363,7 @@ export default function G3StrategyHealth() {
             <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
               <Card className="p-4">
                 <div className="mb-2 text-sm font-medium text-zinc-200">
-                  心电图 ① · AR4.7 选股因子滚动 RankIC（跌穿 0 轴即早期衰减红警）
+                  心电图 ① · AR4.8 选股因子滚动 RankIC（跌穿 0 轴即早期衰减红警）
                 </div>
                 <MultiLineSvgChart
                   data={data.vital_signs.rank_ic.series_120d as unknown as Array<Record<string, unknown>>}
@@ -378,7 +378,7 @@ export default function G3StrategyHealth() {
               </Card>
               <Card className="p-4">
                 <div className="mb-2 text-sm font-medium text-zinc-200">
-                  心电图 ② · AR4.7 相对 B0 防守逃生舱滚动超额收益（%）
+                  心电图 ② · AR4.8 相对 B0 防守逃生舱滚动超额收益（%）
                 </div>
                 <MultiLineSvgChart
                   data={data.vital_signs.excess_vs_b0.series_120d as unknown as Array<Record<string, unknown>>}
@@ -475,7 +475,7 @@ export default function G3StrategyHealth() {
             <div>
               <SectionTitle title="C. 模拟替补席实时考场（Live Shadow Bench · 零过拟合真未来追踪）" />
               <p className="mt-1 text-xs text-zinc-400">
-                以 13 年零衰变的 B0 跨资产防守池为永恒标尺，实时同步记账现役 AR4.7 与正交风格替补，只有真未来持续跑赢 B0 才具接棒资格
+                以 13 年零衰变的 B0 跨资产防守池为永恒标尺，实时同步记账现役 AR4.8 与正交风格替补，只有真未来持续跑赢 B0 才具接棒资格
               </p>
             </div>
             <Card className="p-4">
@@ -485,7 +485,7 @@ export default function G3StrategyHealth() {
                 height={260}
                 yDigits={2}
                 lines={[
-                  { key: 'ar47', label: '★ AR4.7 现役主力', color: '#f59e0b', width: 3.0 },
+                  { key: 'ar47', label: '★ AR4.8 现役主力(AllVol_18%)', color: '#f59e0b', width: 3.0 },
                   { key: 'b0', label: '🛡️ B0 跨资产低波防御逃生舱', color: '#10b981', width: 2.5 },
                   { key: 'ar47_nohk', label: 'AR4.7 防守ETF(剔港科优化)', color: '#22d3ee', width: 1.8, dashed: true },
                   { key: 'core', label: '替补1 · 大中盘质量红利低波', color: '#38bdf8', width: 1.8 },

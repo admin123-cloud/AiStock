@@ -273,7 +273,7 @@ export default function G3Signals() {
                 : 'text-zinc-400 hover:text-zinc-100'
             }`}
           >
-            📡 AR4.7 双核雷达（15只ETF + F2A/F3A）
+            📡 AR4.8 双核雷达（15只ETF·AllVol_18% + F2A/F3A）
           </button>
           <button
             type="button"
@@ -367,7 +367,7 @@ export default function G3Signals() {
           {/* 1. 实盘持仓 + AR4.7 候选股实时排雷明细 */}
           <Card>
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <SectionTitle title={`1. 实时持仓与 AR4.7 候选股 AI 排雷明细（共 ${filteredRows.length} 只）`} />
+              <SectionTitle title={`1. 实时持仓与 AR4.8 候选股 AI 排雷明细（共 ${filteredRows.length} 只）`} />
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {(['all', 'red', 'yellow', 'green'] as LightFilter[]).map((f) => (
                   <button

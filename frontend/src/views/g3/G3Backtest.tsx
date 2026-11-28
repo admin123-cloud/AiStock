@@ -18,14 +18,15 @@ const fmtSigned = (v?: number | null, digits = 2, suffix = '%'): string => {
 }
 
 const SERIES_CFG: Array<{
-  key: keyof Pick<G3BacktestCurvePoint, 'ar47' | 'ar46' | 'ar45_l3b' | 'ar45_l4' | 'ar3_dual_ab' | 'ar3_etf01' | 'core_sat_aw' | 'pure_etf_aw' | 'hs300' | 'retired_mw04'>
+  key: keyof Pick<G3BacktestCurvePoint, 'ar48' | 'ar47' | 'ar46' | 'ar45_l3b' | 'ar45_l4' | 'ar3_dual_ab' | 'ar3_etf01' | 'core_sat_aw' | 'pure_etf_aw' | 'hs300' | 'retired_mw04'>
   label: string
   color: string
   width: number
   dashed?: boolean
 }> = [
-  { key: 'ar47', label: '★ AR4.7 现役主策略(Purged CleanDual双引擎+冰点透明白盒)', color: '#f59e0b', width: 3.8 },
-  { key: 'ar46', label: '历史演进 · AR4.6 升级前对照(冰点30m半仓AB真龙)', color: '#fb923c', width: 2.3, dashed: true },
+  { key: 'ar48', label: '★ AR4.8 现役主策略(AllVol_18%波动控仓+CleanDual+冰点白盒)', color: '#f59e0b', width: 3.8 },
+  { key: 'ar47', label: '历史演进 · AR4.7 升级前对照(CleanDual+冰点白盒)', color: '#fbbf24', width: 2.2, dashed: true },
+  { key: 'ar46', label: '历史演进 · AR4.6(冰点30m半仓AB真龙)', color: '#fb923c', width: 2.0, dashed: true },
   { key: 'ar45_l3b', label: '历史演进 · AR4.5-L3b(冰点60%宽基ETF)', color: '#facc15', width: 1.8, dashed: true },
   { key: 'ar45_l4', label: '◆ AR4.5-L4 可选低回撤(赚钱效应自动切)', color: '#10b981', width: 1.8, dashed: true },
   { key: 'ar3_dual_ab', label: '历史演进 · AR3 v3.0(固定50%+#01)', color: '#38bdf8', width: 1.6, dashed: true },
@@ -209,18 +210,20 @@ export default function G3Backtest() {
     }
   }
 
+  const ar48 = report?.comparisons.find((c) => c.id === 'ar48_champion')
   const ar47 = report?.comparisons.find((c) => c.id === 'ar47_champion')
   const ar46 = report?.comparisons.find((c) => c.id === 'ar46_champion')
   const ar45L3b = report?.comparisons.find((c) => c.id === 'ar45_l3b_champion')
   const ar45L4 = report?.comparisons.find((c) => c.id === 'ar45_l4_lowdd')
   const ar3Dual = report?.comparisons.find((c) => c.id === 'ar3_v3_dual_core_ab_01')
   const hs300 = report?.comparisons.find((c) => c.id === 'bench_hs300')
-  const primaryStrategy = ar47 ?? ar46 ?? ar45L3b ?? ar3Dual ?? report?.comparisons.find((c) => c.id === 'ar1_v2_1_allweather')
-  const prevStrategy = (ar47 ? ar46 : ar45L3b) ?? ar3Dual ?? report?.comparisons.find((c) => c.id === 'ar1_v2_1_pure_etf_allweather')
+  const primaryStrategy = ar48 ?? ar47 ?? ar46 ?? ar45L3b ?? ar3Dual ?? report?.comparisons.find((c) => c.id === 'ar1_v2_1_allweather')
+  const prevStrategy = (ar48 ? ar47 : ar47 ? ar46 : ar45L3b) ?? ar3Dual ?? report?.comparisons.find((c) => c.id === 'ar1_v2_1_pure_etf_allweather')
 
   const catBadge = (cat: string, id: string) => {
-    if (id === 'ar47_champion') return { label: '★ AR4.7 现役主策略', color: 'amber' as const }
-    if (id === 'ar46_champion') return { label: ar47 ? 'AR4.6 升级前对照' : '★ AR4.6 基准', color: 'blue' as const }
+    if (id === 'ar48_champion') return { label: '★ AR4.8 现役主策略', color: 'amber' as const }
+    if (id === 'ar47_champion') return { label: ar48 ? 'AR4.7 升级前对照' : '★ AR4.7 基准', color: 'blue' as const }
+    if (id === 'ar46_champion') return { label: 'AR4.6 历史演进', color: 'blue' as const }
     if (id === 'ar45_l3b_champion') return { label: 'AR4.5-L3b 历史演进', color: 'blue' as const }
     if (id === 'ar45_l4_lowdd') return { label: '◆ AR4.5-L4 可选低回撤', color: 'emerald' as const }
     if (id.startsWith('ar3_')) return { label: 'AR3 历史演进对照', color: 'blue' as const }
@@ -234,16 +237,16 @@ export default function G3Backtest() {
   return (
     <div className="flex w-full flex-col gap-5">
       <PageHeader
-        title="G3 历史回测对比与防幻觉验真（AR4.7 现役主策略）"
+        title="G3 历史回测对比与防幻觉验真（AR4.8 现役主策略）"
         subtitle={
           report
-            ? `回测区间 ${report.period.start} ~ ${report.period.end}（${report.period.trade_days} 交易日 · 5阶段切换 ${report.period.regime_switches} 次）· AR4.7 Purged CleanDual 物理单账户零杠杆实证 × AR4.6 / AR4.5 / AR3 / AR1 历史演进对照 × 6 项防未来函数审计`
-            : 'AR4.7 现役主策略 × AR4.6 升级前对照 × AR4.5 / AR3 / AR1 历史演进三段盲测对比 × 6 项防未来函数审计'
+            ? `回测区间 ${report.period.start} ~ ${report.period.end}（${report.period.trade_days} 交易日 · 5阶段切换 ${report.period.regime_switches} 次）· AR4.8（AllVol_18% 波动控仓 + CleanDual + 冰点透明白盒）物理单账户零杠杆实证 × 历史演进对照 × 6 项防未来函数审计`
+            : 'AR4.8 现役主策略 × AR4.7 / AR4.6 / AR4.5 / AR3 / AR1 历史演进三段盲测对比 × 6 项防未来函数审计'
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Badge color="amber">★ 现役主策略 · AR4.7</Badge>
-            <Badge color="emerald">Purged CleanDual + 冰点透明白盒</Badge>
+            <Badge color="amber">★ 现役主策略 · AR4.8</Badge>
+            <Badge color="emerald">AllVol_18% + CleanDual + 冰点白盒</Badge>
             <Badge color="blue">单账户总仓位 ≤ 100%</Badge>
             <Button outline onClick={() => void load()} disabled={loading}>
               {loading ? '加载中…' : '刷新'}
@@ -264,16 +267,16 @@ export default function G3Backtest() {
 
       {report && (
         <>
-          {/* 核心顶栏对比卡（AR4.7 现役主策略为主角，保留 AR4.6 升级前对照） */}
+          {/* 核心顶栏对比卡（AR4.8 现役主策略为主角，保留 AR4.7 升级前对照） */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatCard
-              label={ar47 ? '★ AR4.7 现役主策略' : '★ AR4.6 主策略'}
+              label={ar48 ? '★ AR4.8 现役主策略' : '★ AR4.7 主策略'}
               value={fmtSigned(primaryStrategy?.full.cum_ret_pct, 1)}
               tone="up"
               hint={`年化 ${fmtSigned(primaryStrategy?.full.ann_ret_pct, 1)} · 回撤 ${primaryStrategy?.full.max_dd_pct}% · 卡玛 ${primaryStrategy?.full.calmar} · 夏普 ${primaryStrategy?.full.sharpe}`}
             />
             <StatCard
-              label={ar47 ? '历史演进 · AR4.6（升级前）' : '历史演进 · AR4.5-L3b（升级前）'}
+              label={ar48 ? '历史演进 · AR4.7（升级前）' : '历史演进 · AR4.6（升级前）'}
               value={fmtSigned(prevStrategy?.full.cum_ret_pct, 1)}
               tone="info"
               hint={`年化 ${fmtSigned(prevStrategy?.full.ann_ret_pct, 1)} · 回撤 ${prevStrategy?.full.max_dd_pct}% · 卡玛 ${prevStrategy?.full.calmar}（vs 沪深300 ${fmtSigned(hs300?.full.cum_ret_pct, 1)}）`}
@@ -284,16 +287,16 @@ export default function G3Backtest() {
               hint={`年化 ${fmtSigned(ar45L4?.full.ann_ret_pct, 1)} · 回撤 ${ar45L4?.full.max_dd_pct}% · 卡玛 ${ar45L4?.full.calmar}`}
             />
             <StatCard
-              label="2026 熊市盲测超额（AR4.7 vs 沪深300）"
+              label="2026 熊市盲测超额（AR4.8 vs 沪深300）"
               value={fmtSigned((primaryStrategy?.segments.oos.cum_ret_pct ?? 0) - (hs300?.segments.oos.cum_ret_pct ?? 0), 1)}
               tone="up"
-              hint={`AR4.7 OOS ${fmtSigned(primaryStrategy?.segments.oos.cum_ret_pct, 1)} · OOS回撤仅 ${primaryStrategy?.segments.oos.max_dd_pct}%（沪深300 OOS ${fmtSigned(hs300?.segments.oos.cum_ret_pct, 1)}）`}
+              hint={`AR4.8 OOS ${fmtSigned(primaryStrategy?.segments.oos.cum_ret_pct, 1)} · OOS回撤仅 ${primaryStrategy?.segments.oos.max_dd_pct}%（沪深300 OOS ${fmtSigned(hs300?.segments.oos.cum_ret_pct, 1)}）`}
             />
           </div>
 
           {/* 1. 大盘 5 阶段切换标准与实证统计 */}
           <Card>
-            <SectionTitle title={`1. AR4.7 大盘五阶段精确切换标准与历史 ${report.period.trade_days} 交易日实证统计`} />
+            <SectionTitle title={`1. AR4.8 大盘五阶段精确切换标准与历史 ${report.period.trade_days} 交易日实证统计`} />
             <div className="mt-2 overflow-x-auto">
               <Table dense>
                 <TableHead>
@@ -421,9 +424,9 @@ export default function G3Backtest() {
             </div>
           </Card>
 
-          {/* 4. AR4.7 / AR4.6 历史回测逐笔交易明细（一键切换对照） */}
+          {/* 4. AR4.8 / AR4.7 / AR4.6 历史回测逐笔交易明细（一键切换对照） */}
           <AR47HistoricalTradesCard
-            title="4. AR4.7 / AR4.6 历史回测逐笔交易明细（支持一键切换对照）"
+            title="4. AR4.8 / AR4.7 / AR4.6 历史回测逐笔交易明细（支持一键切换对照）"
             reloadToken={tradesReloadToken}
           />
 

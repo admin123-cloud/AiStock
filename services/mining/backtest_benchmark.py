@@ -45,7 +45,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "宽度回落 < 75% 或 动量/量比降温 → 退回「主升进攻」；若触发防守条件（N=2）→ 直接切入「防守退潮」",
         "confirm_days": "N=3 进攻确认叠加当日极值",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.7 现役双核：按国家队250日分位动态 0/35/50/65% CleanDual 双引擎重排 AB混合个股（α=0.60，4槽每行业限1只，日收盘-10%宽追踪，严禁主观猜顶/30m洗盘；叠加ERP<5%逃顶锁0%）+ 剩余配 A股宽基Top2 ETF",
+        "active_strategy": "AR4.8 现役主策略：按国家队250日分位动态 0/35/50/65% CleanDual 双引擎重排 AB混合个股（α=0.60，4槽每行业限1只，日收盘-10%宽追踪，严禁主观猜顶/30m洗盘；叠加ERP<5%逃顶锁0%）+ 剩余配 A股宽基Top2 ETF",
     },
     {
         "phase": "offensive",
@@ -55,7 +55,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "任一进攻条件失效且未达防守线 → 切入「横盘平衡」；连续 N=2 日触及防守线 → 直接切入「防守退潮」",
         "confirm_days": "N=3（进攻宁稳勿急，防一日游假突破）",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.7 现役双核：国家队分位 ≥70%→65% / 中性→50% / <30%→35% CleanDual 进攻重排 AB混合个股（base60_mse + v2_ranker 等权，α=0.60，日收盘-10%硬止损与-10%宽追踪）+ 剩余资金配 A股强势宽基Top2 ETF",
+        "active_strategy": "AR4.8 现役主策略：国家队分位 ≥70%→65% / 中性→50% / <30%→35% CleanDual 进攻重排 AB混合个股（base60_mse + v2_ranker 等权，α=0.60，日收盘-10%硬止损与-10%宽追踪）+ 剩余资金配 A股强势宽基Top2 ETF",
     },
     {
         "phase": "balanced",
@@ -65,7 +65,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "连续 N=3 日走强达标 → 升级「主升进攻」；连续 N=2 日跌破MA20/宽度<30% 或 单日宽度<25% → 降级「防守退潮」",
         "confirm_days": "实时状态承接",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.7 非进攻清股切换：退出进攻态即清股（个股 0%，绝不在18%~52%半山腰赌个股），100% 切入非A股风险调整动量 Top2 逆波动率加权 ETF + 南向20日港科滤网",
+        "active_strategy": "AR4.8 非进攻清股+AllVol_18%：退出进攻态即清股（个股 0%），100% 切入非A股风险调整动量 Top2 逆波 ETF，并执行 AllVol_18% 全池无差别波动率控仓（vol20>18% 自动缩仓泊入十年国债/F3现金）+ 南向20日港科滤网",
     },
     {
         "phase": "defensive",
@@ -75,7 +75,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "宽度继续杀跌至 ≤ 18% → 进入「极端恐慌」；宽度恢复 ≥ 30% 且 上证企稳 → 回到「横盘平衡」",
         "confirm_days": "N=2 快速防守（防守宁快勿慢，绝不恋战）",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.7 跨资产逆波避险：清退全部非目标个股（0% 个股），100% 切入非A股风险调整 Top2 逆波 ETF（南向<0拦截港科，全破位切十年国债）",
+        "active_strategy": "AR4.8 跨资产 AllVol_18% 避险：清退全部非目标个股（0% 个股），100% 切入非A股风险调整 Top2 逆波 + AllVol_18% 波动控仓（超额波动自动泊入十年国债，全破位切 F3 现金）",
     },
     {
         "phase": "extreme_panic",
@@ -85,7 +85,7 @@ AR1_FIVE_REGIME_RULES: list[dict[str, Any]] = [
         "exit_switch": "宽度反弹回升 > 18% → 回到「防守退潮」或「横盘平衡」",
         "confirm_days": "N=2 防守确认叠加宽度 ≤ 18%",
         "position_cap_pct": 100,
-        "active_strategy": "AR4.7 冰点 30m 透明白盒狙击：未确认前 100% 持非A股逆波 ETF；一旦 10:30~14:30 创业板+中证1000 30m K线双收阳且均涨 ≥+0.80%，下根开盘半仓 50% 切入透明双因子白盒（PIT_ROE*0.30 + (-corr_pv_5d)*0.25）10万可执行 Top4 真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）+ 50% 避险 ETF（严禁 T+1 高开≥+2%追买）",
+        "active_strategy": "AR4.8 冰点 30m 透明白盒狙击：未确认前 100% 持 AllVol_18% 防守 ETF；一旦 10:30~14:30 创业板+中证1000 30m K线双收阳且均涨 ≥+0.80%，下根开盘半仓 50% 切入透明双因子白盒（PIT_ROE*0.30 + (-corr_pv_5d)*0.25）10万可执行 Top4 真龙（逐票-6%止损/+5%后-3.5%追踪/≤5日）+ 50% AllVol_18% 避险 ETF（严禁 T+1 高开≥+2%追买）",
     },
 ]
 
@@ -109,12 +109,13 @@ def _build_ar46_panic_30m_sleeve_map(
     cand_dates = [dates[i] for i in cand_indices]
     c_sql = ",".join(f"'{c}'" for c in idx_codes)
     d_sql = ",".join(f"'{d}'" for d in sorted(set(cand_dates)))
+    start_q = (datetime.strptime(dates[0], "%Y-%m-%d") - timedelta(days=20)).strftime("%Y-%m-%d")
     # 指数前收
     idx_daily = _ch_query_df(
         f"""
         SELECT code, toString(trade_date) AS d, close
         FROM stock.kline_daily FINAL
-        WHERE code IN ({c_sql}) AND trade_date >= '2022-12-15' AND trade_date <= '{dates[-1]}'
+        WHERE code IN ({c_sql}) AND trade_date >= '{start_q}' AND trade_date <= '{dates[-1]}'
         ORDER BY code, trade_date
         """
     )
@@ -222,7 +223,7 @@ def _build_ar46_panic_30m_sleeve_map(
         f"""
         SELECT code, toString(trade_date) AS d, close
         FROM stock.kline_daily FINAL
-        WHERE code IN ({sc_sql}) AND trade_date >= '2022-12-15' AND trade_date <= '{dates[-1]}'
+        WHERE code IN ({sc_sql}) AND trade_date >= '{start_q}' AND trade_date <= '{dates[-1]}'
         ORDER BY code, trade_date
         """
     )
@@ -406,12 +407,19 @@ def _build_nav_lookup_from_report(strat: str) -> dict[str, float]:
     try:
         rep = json.loads(rp.read_text(encoding="utf-8"))
         pts = rep.get("curve_points") or []
-        key = "ar46" if strat == "ar46" else "ar47"
-        return {
+        key = "ar48" if strat == "ar48" else ("ar46" if strat == "ar46" else "ar47")
+        out = {
             str(p.get("date")): float(p[key])
             for p in pts
             if isinstance(p, dict) and p.get("date") and p.get(key) is not None
         }
+        if not out and key == "ar48":
+            out = {
+                str(p.get("date")): float(p["ar47"])
+                for p in pts
+                if isinstance(p, dict) and p.get("date") and p.get("ar47") is not None
+            }
+        return out
     except Exception:
         return {}
 
@@ -850,7 +858,9 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
             "meta": meta,
         }
 
-    # 7. AR4.7（现役主策略）+ AR4.6（升级前对照）+ AR4.5-L3b + AR4.5-L4 + AR3 v3.0 物理单账户零杠杆对照
+    # 7. AR4.8（现役主策略）+ AR4.7 + AR4.6（升级前对照）+ AR4.5-L3b + AR4.5-L4 + AR3 v3.0 物理单账户零杠杆对照
+    ar48_nav: pd.Series | None = None
+    ar48_meta: dict[str, Any] = {}
     ar47_nav: pd.Series | None = None
     ar47_meta: dict[str, Any] = {}
     ar46_nav: pd.Series | None = None
@@ -1057,7 +1067,8 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                     reverse=True,
                 )
 
-                # 7d. 现役冠军主策略：AR4.7（AR4.6 底座 + Purged Expanding WF CleanDual 进攻双引擎 α=0.60 + 冰点透明双因子白盒）
+                # 7d. 现役主策略 AR4.8（AR4.7 + AllVol_18%）与升级前对照 AR4.7（AR4.6 + CleanDual 进攻 + 冰点透明白盒）
+                ar48_all_trades: list[dict[str, Any]] = []
                 ar47_all_trades: list[dict[str, Any]] = []
                 wf_preds_path = artifacts_root() / "factor_mining" / "cache" / "phase2_wf_preds_7yr.parquet"
                 if wf_preds_path.is_file():
@@ -1082,6 +1093,8 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
 
                         pv_corr_lookup: dict[str, dict[str, float]] = {}
                         fac_v2_path = artifacts_root() / "factor_mining" / "cache" / "factor_panel_v2_7yr.parquet"
+                        if not fac_v2_path.is_file():
+                            fac_v2_path = artifacts_root() / "factor_mining" / "cache" / "factor_panel_v2_7yr_2020_2026.parquet"
                         if fac_v2_path.is_file():
                             pv_df = _pq.read_table(
                                 str(fac_v2_path),
@@ -1172,11 +1185,40 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                             by_date_pit,
                             _sel_ab_ar47_panic,
                             trade_records=ar47_panic_trades,
-                            leg_label="冰点30m白盒真龙(AR4.7)",
+                            leg_label="冰点30m白盒真龙(AR4.8/AR4.7)",
                         )
+                        eff_panic_sleeve = panic_ab_sleeve_ar47 if panic_ab_sleeve_ar47 else panic_ab_sleeve
+
+                        ar48_nav, ar48_meta = simulate_ar45_physical(
+                            day_df, sig_map, by_date_pit, px_lookup, div_lookup, piv_o, piv_c, code_to_class,
+                            name="AR4.8 现役主策略",
+                            stock_cap_fn=_cap_ar45,
+                            erp_active_exit=True,
+                            etf_policy="def_ram_top2_invvol",
+                            etf_vol_target=0.18,
+                            etf_vol_target_def_only=True,
+                            southbound_hk_filter=True,
+                            southbound_hk_boost=0.25,
+                            record_trades=True,
+                            etf_name_map=code_to_name,
+                            panic_ab_sleeve_map=eff_panic_sleeve,
+                            panic_ab_weight=0.50,
+                            custom_selector_fn=_sel_ab_ar47_offensive,
+                        )
+                        ar48_meta["max_gross_exposure_pct"] = 100.0
+                        ar48_meta["wf_purged_verified"] = True
+                        ar48_meta["etf_vol_target_pct"] = 18.0
+                        ar48_alloc_map = ar48_meta.pop("panic_ab_alloc_map", {})
+                        ar48_all_trades = sorted(
+                            list(ar48_meta.pop("trades", []))
+                            + _attach_panic_trade_pnl(ar47_panic_trades, ar48_alloc_map, ar48_nav),
+                            key=lambda x: (str(x.get("entry_date") or ""), str(x.get("entry_time") or ""), str(x.get("code") or "")),
+                            reverse=True,
+                        )
+
                         ar47_nav, ar47_meta = simulate_ar45_physical(
                             day_df, sig_map, by_date_pit, px_lookup, div_lookup, piv_o, piv_c, code_to_class,
-                            name="AR4.7 现役主策略",
+                            name="AR4.7 升级前基准",
                             stock_cap_fn=_cap_ar45,
                             erp_active_exit=True,
                             etf_policy="def_ram_top2_invvol",
@@ -1184,7 +1226,7 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                             southbound_hk_boost=0.25,
                             record_trades=True,
                             etf_name_map=code_to_name,
-                            panic_ab_sleeve_map=panic_ab_sleeve_ar47 if panic_ab_sleeve_ar47 else panic_ab_sleeve,
+                            panic_ab_sleeve_map=eff_panic_sleeve,
                             panic_ab_weight=0.50,
                             custom_selector_fn=_sel_ab_ar47_offensive,
                         )
@@ -1198,24 +1240,31 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
                             reverse=True,
                         )
                     except Exception:
+                        ar48_nav = None
                         ar47_nav = None
 
-                # 独立持久化 AR4.7 / AR4.6 逐笔交易台账，供历史复盘/回测页毫秒切换查询（绝不拖慢主回测报告）
+                # 独立持久化 AR4.8 / AR4.7 / AR4.6 逐笔交易台账，供历史复盘/回测页毫秒切换查询（绝不拖慢主回测报告）
                 try:
                     ledger_doc = {
                         "schema": "ar47_ar46_trade_ledger/1",
                         "generated_at": datetime.now(BJ_TZ).isoformat(timespec="seconds"),
                         "period": {"start": dates[0], "end": dates[-1], "trade_days": len(dates)},
                         "strategies": {
+                            "ar48": {
+                                "id": "ar48",
+                                "label": "★ AR4.8 现役主策略（AllVol_18% 波动控仓 + CleanDual 进攻 + 冰点透明白盒）",
+                                "summary": _summarize_trades(ar48_all_trades),
+                                "trades": ar48_all_trades,
+                            },
                             "ar47": {
                                 "id": "ar47",
-                                "label": "★ AR4.7 现役主策略（CleanDual 进攻 + 冰点透明白盒）",
+                                "label": "AR4.7 升级前对照（CleanDual 进攻 + 冰点透明白盒，无 AllVol_18%）",
                                 "summary": _summarize_trades(ar47_all_trades),
                                 "trades": ar47_all_trades,
                             },
                             "ar46": {
                                 "id": "ar46",
-                                "label": "AR4.6 升级前对照（AR4.5底座 + 冰点30m半仓AB真龙）",
+                                "label": "AR4.6 历史对照（AR4.5底座 + 冰点30m半仓AB真龙）",
                                 "summary": _summarize_trades(ar46_all_trades),
                                 "trades": ar46_all_trades,
                             },
@@ -1246,13 +1295,24 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
         ar3_etf01_nav = None
 
     comparisons = []
+    if ar48_nav is not None:
+        comparisons.append(
+            pack_series(
+                "ar48_champion",
+                "★ AR4.8 现役主策略（AR4.7 底座 + AllVol_18% 全池无差别波动率控仓）",
+                "物理级单一现金账户：进攻期 CleanDual（α=0.60）重排 AB 混合个股 + 宽基 Top2（不缩放）；非进攻期与冰点50%避险底仓升级 AllVol_18% 全防守池无差别波动率目标控仓（超额波动自动泊入十年国债/F3现金，零标的特例）；极端冰点 30m 确认沿用透明双因子白盒（PIT_ROE+负5日量价）半仓狙击",
+                "active_combo",
+                ar48_nav,
+                ar48_meta,
+            )
+        )
     if ar47_nav is not None:
         comparisons.append(
             pack_series(
                 "ar47_champion",
-                "★ AR4.7 现役主策略（AR4.6 底座 + Purged CleanDual 进攻双引擎 + 冰点透明白盒）",
-                "物理级单一现金账户：进攻期在 F2A/F3A 合格池内叠加 100% Purged Expanding Walk-Forward CleanDual（base60_mse + v2_ranker 等权，α=0.60）重排优中选优；非进攻期零个股 100% 非A股逆波 Top2 ETF；极端冰点 30m 确认采用透明双因子白盒（PIT_ROE*0.30 + (-corr_pv_5d)*0.25）半仓狙击",
-                "active_combo",
+                "历史演进 · AR4.7 升级前对照（CleanDual 进攻 + 冰点白盒，无 AllVol_18%）",
+                "AR4.8 升级前上一代主策略：保留用于量化 AllVol_18% 全池波动率控仓的回撤压降与夏普提升",
+                "legacy_combo" if ar48_nav is not None else "active_combo",
                 ar47_nav,
                 ar47_meta,
             )
@@ -1398,6 +1458,8 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
             "panic_etf": round(float(panic_nav.iloc[idx]), 4),
             "retired_mw04": round(float(legacy_nav.iloc[idx]), 4),
         }
+        if ar48_nav is not None:
+            pt["ar48"] = round(float(ar48_nav.iloc[idx]), 4)
         if ar47_nav is not None:
             pt["ar47"] = round(float(ar47_nav.iloc[idx]), 4)
         if ar46_nav is not None:
@@ -1481,7 +1543,7 @@ def build_ar1_historical_backtest_report(*, force_rebuild: bool = False) -> dict
 
 def get_ar47_ar46_backtest_trades(
     *,
-    strategy: str = "ar47",
+    strategy: str = "ar48",
     leg: str = "all",
     outcome: str = "all",
     year: str = "",
@@ -1489,14 +1551,20 @@ def get_ar47_ar46_backtest_trades(
     page: int = 1,
     page_size: int = 50,
 ) -> dict[str, Any]:
-    """毫秒读取 AR4.7 / AR4.6 物理回测逐笔交易台账，支持策略切换、策略腿/盈亏/年份/关键词筛选与分页。"""
-    strat = "ar46" if str(strategy or "").strip().lower() in ("ar46", "ar46_champion", "4.6") else "ar47"
+    """毫秒读取 AR4.8 / AR4.7 / AR4.6 物理回测逐笔交易台账，支持策略切换、策略腿/盈亏/年份/关键词筛选与分页。"""
+    raw_s = str(strategy or "ar48").strip().lower()
+    if raw_s in ("ar46", "ar46_champion", "4.6"):
+        strat = "ar46"
+    elif raw_s in ("ar47", "ar47_champion", "4.7"):
+        strat = "ar47"
+    else:
+        strat = "ar48"
     lp = _trade_ledger_path()
     if not lp.is_file():
         return {
             "available": False,
             "strategy": strat,
-            "error": "尚未生成 AR4.7 / AR4.6 历史逐笔交易台账，请点击「重跑全量回测」生成。",
+            "error": "尚未生成 AR4.8 / AR4.7 / AR4.6 历史逐笔交易台账，请点击「重跑全量回测」生成。",
             "strategies_meta": {},
             "summary": _summarize_trades([]),
             "filtered_summary": _summarize_trades([]),
@@ -1509,6 +1577,8 @@ def get_ar47_ar46_backtest_trades(
 
     doc = json.loads(lp.read_text(encoding="utf-8"))
     strats = doc.get("strategies") or {}
+    if strat == "ar48" and "ar48" not in strats and "ar47" in strats:
+        strat = "ar47"
     cur = strats.get(strat) or {}
     nav_map = _build_nav_lookup_from_report(strat)
     nav_dates = sorted(nav_map.keys())
