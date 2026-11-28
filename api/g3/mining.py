@@ -536,3 +536,25 @@ def post_ar3_push_plan_wechat(
         markdown_body=md,
     )
     return {"status": "ok" if res.get("ok") else "failed", "wechat": res, "plan_date": plan.get("date")}
+
+
+@router.get("/strategy-health")
+def get_strategy_health(force_refresh: bool = False) -> dict[str, Any]:
+    """返回「市场风格显微镜 + AR4.7 策略生命体征心电图 + 模拟替补席」完整监控快照。"""
+    from services.mining.strategy_health_monitor import build_strategy_health_report
+
+    try:
+        return build_strategy_health_report(force_refresh=bool(force_refresh))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"策略生命体征体检计算失败: {exc}") from exc
+
+
+@router.post("/strategy-health/refresh")
+def post_refresh_strategy_health() -> dict[str, Any]:
+    """Scoped-write：立即从 ClickHouse 重算并落盘最新市场风格与 AR4.7 策略生命体征快照。"""
+    from services.mining.strategy_health_monitor import build_strategy_health_report
+
+    try:
+        return build_strategy_health_report(force_refresh=True)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"策略生命体征刷新失败: {exc}") from exc

@@ -119,6 +119,12 @@ export const routes: AppRoute[] = [
     { title: 'G3 历史回测与防幻觉验真', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 5, navLabel: '历史回测验真' },
     () => import('@/views/g3/G3Backtest')
   ),
+  page(
+    '/g3/strategy-health',
+    'G3StrategyHealth',
+    { title: '市场风格与策略生命体征', group: 'gen3', groupLabel: 'G3 AI 交易系统', groupOrder: 2.7, navOrder: 6, navLabel: '风格与策略体检' },
+    () => import('@/views/g3/G3StrategyHealth')
+  ),
   // 兼容旧书签路径（不在左侧菜单显示，零断链）
   page(
     '/g3/accounts',

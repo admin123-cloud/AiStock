@@ -2276,3 +2276,154 @@ export const triggerG3AiBroadcastNow = () =>
     '/g3/ai-bus/broadcast-now',
     {},
   )
+
+// ============================================================================
+// 市场风格显微镜 + AR4.7 策略生命体征心电图 + 模拟替补席监控 API
+// ============================================================================
+
+export type HealthLight = 'green' | 'yellow' | 'red' | 'unknown'
+
+export interface G3StrategyHealthReport {
+  schema: string
+  generated_at: string
+  latest_trade_date: string
+  window_days: number
+  elapsed_sec: number
+  verdict: {
+    status: 'HEALTHY' | 'CAUTION' | 'FUSE_TO_B0' | string
+    tone: 'green' | 'yellow' | 'red' | string
+    label: string
+    action: string
+    red_count: number
+    yellow_count: number
+  }
+  market_style: {
+    summary: string
+    ar47_style_fit_score: number
+    cards: Array<{
+      key: string
+      label: string
+      desc: string
+      color: string
+      ret_20d_pct: number
+      ret_60d_pct: number
+      ret_120d_pct: number
+      winner_60d: string
+    }>
+    curve_120d: Array<{
+      date: string
+      mom_vs_rev: number
+      large_vs_small: number
+      growth_vs_lowvol: number
+      spec_vs_trend: number
+      equity_vs_b0: number
+    }>
+  }
+  vital_signs: {
+    rank_ic: {
+      latest_ic_40d: number
+      latest_ic_20d: number
+      pos_days_ratio_40d_pct: number
+      light: HealthLight
+      thresholds: string
+      series_120d: Array<{
+        date: string
+        ic_5d: number
+        ic_20d_ma?: number | null
+        ic_40d_ma?: number | null
+      }>
+    }
+    excess_vs_b0: {
+      excess_60d_pct?: number | null
+      excess_120d_pct?: number | null
+      light: HealthLight
+      thresholds: string
+      b0_current_holdings: Array<{ code: string; ts_code: string; name: string; weight_pct: number }>
+      series_120d: Array<{
+        date: string
+        ar47_norm: number
+        b0_norm: number
+        exc_60_pct?: number | null
+        exc_120_pct?: number | null
+      }>
+    }
+    rolling_pf: {
+      sample_count: number
+      total_stock_trades?: number
+      window: number
+      latest_pf?: number | null
+      latest_win_rate_pct?: number | null
+      latest_avg_ret_pct?: number | null
+      panic_recent_count: number
+      panic_recent_win_rate_pct?: number | null
+      panic_recent_avg_ret_pct?: number | null
+      light: HealthLight
+      series: Array<{
+        idx: number
+        exit_date: string
+        code: string
+        name: string
+        leg: string
+        ret_pct: number
+        rolling_pf: number
+        cusum_ret_pct: number
+      }>
+    }
+    live_slippage: {
+      live_matched_orders: number
+      avg_slippage_pct?: number | null
+      light: HealthLight
+      note: string
+    }
+  }
+  shadow_bench: {
+    rows: Array<{
+      id: string
+      name: string
+      desc: string
+      role: 'baseline' | 'defense_alt' | 'active' | 'bench' | 'market' | string
+      ret_20d_pct?: number | null
+      ret_60d_pct?: number | null
+      ret_120d_pct?: number | null
+      ret_1y_pct: number
+      max_dd_1y_pct: number
+      excess_vs_b0_60d_pct?: number | null
+      ready_to_promote: boolean
+      current_holdings: Array<{ code: string; ts_code: string; name: string; weight_pct: number }>
+    }>
+    curve_120d: Array<{
+      date: string
+      b0: number
+      ar47_nohk: number
+      ar47: number
+      core: number
+      rev: number
+      eq: number
+    }>
+  }
+  defense_etf_13y_benchmark: Array<{
+    id: string
+    name: string
+    rules: string
+    p14_21_cum_pct: number
+    p14_21_ann_pct: number
+    p14_21_dd_pct: number
+    p22_26_cum_pct: number
+    p22_26_ann_pct: number
+    p22_26_dd_pct: number
+    p14_26_cum_pct: number
+    p14_26_ann_pct: number
+    p14_26_dd_pct: number
+    p14_26_calmar: number
+    note: string
+  }>
+}
+
+export const getG3StrategyHealth = (forceRefresh = false) =>
+  request.get<unknown, G3StrategyHealthReport>('/g3/mining/strategy-health', {
+    params: forceRefresh ? { force_refresh: true } : undefined,
+    timeout: 90000,
+  })
+
+export const refreshG3StrategyHealth = () =>
+  request.post<unknown, G3StrategyHealthReport>('/g3/mining/strategy-health/refresh', {}, { timeout: 120000 })
