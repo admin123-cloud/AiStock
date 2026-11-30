@@ -839,16 +839,17 @@ def run_acct1_advisor(
         if pct_chg is not None and pct_chg >= (lim - 0.5):
             skipped.append({"code": c6, "side": "BUY", "reason": f"limit_up_{pct_chg:.2f}%"})
             continue
-        # 单一权威裁决：严格按策略编译器标出的 entry_rule 校验，绝不私自发明与策略大脑冲突的二次规则
-        # - trend_above_ma20（常规防守趋势 ETF）：严格要求现价 >= MA20
-        # - panic_rebound_etf（AR2_2A 冰点右侧反抽 159915/512100）：天然超跌在 MA20 下方，豁免 MA20 校验
+        # AR4.8 对齐回测（#8c）：防守 ETF 的 MA20 趋势条件已由 T-1 收盘严格确认，
+        # 盘中瞬时低于 MA20 仅记为温和提醒而不硬拦截（避免早盘毛刺踏空 5 日轮动周期）；个股仍严守 min_buy_price 硬下限。
         entry_rule = str(b.get("entry_rule") or ("panic_rebound_etf" if b.get("is_panic_etf") else "trend_above_ma20"))
         ma20 = etf_ma20_map.get(c6)
-        if is_etf and not is_offensive and entry_rule != "panic_rebound_etf" and ma20 and live_px < ma20:
-            skipped.append({"code": c6, "side": "BUY", "reason": f"etf_below_ma20_{live_px:.3f}<{ma20:.3f}"})
-            continue
+        ma20_intraday_warning = (
+            f"盘中暂低于 MA20({ma20:.3f})，T-1收盘已确认有效"
+            if (is_etf and entry_rule == "trend_above_ma20" and ma20 and live_px < ma20)
+            else None
+        )
         min_buy_px = b.get("min_buy_price")
-        if min_buy_px is not None and float(min_buy_px) > 0 and live_px < float(min_buy_px):
+        if (not is_etf) and min_buy_px is not None and float(min_buy_px) > 0 and live_px < float(min_buy_px):
             skipped.append({"code": c6, "side": "BUY", "reason": f"below_min_buy_{live_px:.3f}<{float(min_buy_px):.3f}"})
             continue
 
@@ -869,6 +870,7 @@ def run_acct1_advisor(
             "min_buy_reason": b.get("min_buy_reason"),
             "max_buy_price": b.get("max_buy_price"),
             "max_buy_reason": b.get("max_buy_reason"),
+            "ma20_intraday_warning": ma20_intraday_warning,
             "target_weight_pct": b.get("target_weight_pct"),
             "reason": str(b.get("reason") or "AR4.6 目标配置建仓"),
             "triggered_at": now_str,

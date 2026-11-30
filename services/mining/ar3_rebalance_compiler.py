@@ -131,7 +131,7 @@ def _compute_buy_price_bounds(
     rule = str(entry_rule or ("trend_above_ma20" if is_etf else "offensive_ab_blend"))
     if rule == "trend_above_ma20":
         min_px = _round_px(ma20 if (ma20 and ma20 > 0) else ref * 0.98, True)
-        min_reason = "跌破 MA20 放弃买入"
+        min_reason = "MA20 参考线（T-1收盘已确认，盘中毛刺不硬拦截）"
         max_px = _round_px(ref * 1.015, True)
         max_reason = "涨超 +1.5% 不追高"
     elif rule in ("panic_30m_ab_blend", "panic_rebound_etf"):
@@ -819,48 +819,65 @@ def compile_ar3_rebalance_plan(
     # 剩余全部预算（含股票未满槽闲置现金 + 非进攻期 100%）分配给跨资产 ETF 目标篮子
     etf_budget_pct = max(0.0, 100.0 - stock_used_pct)
     etf_targets = etf_radar.get("targets") or []
-    # 2026-11-27 AR4.7 官方防守 ETF 5日轮动锁 + 冰点期底仓防倒腾保护：
-    # 对齐 simulate_ar45_physical(rebal_every=5)：
-    # ① 5日冰点战役活跃期内，或 ② 距上次防守ETF调仓未满5个交易日且大盘周期未切换时，
-    # 锁定现有已持有的非A股防守ETF底仓（如 512890 红利低波 / 511260 十年国债），避免在 MA20 附近天天无意义换手。
+    # 2026-11-30 AR4.8 全周期 ETF 5日轮动锁（含进攻宽基 & 防守跨资产，自动续锁）：
+    # 严格对齐 simulate_ar45_physical(rebal_every=5)：
+    # ① 5日冰点战役活跃期内冻结现有防守底仓；
+    # ② 距上次 ETF 调仓未满 5 个交易日且大盘周期未切换时，锁定现有同类持仓 ETF 不提前换手；
+    # ③ 满 5 个交易日或周期切换重评后，自动原子续写 etf_rebal_lock.json，杜绝到期后退回天天重算。
     frozen_etf_weights: dict[str, float] = {}
     etf_rebal_locked = False
     etf_lock_reason = ""
     etf_lock_next_date: Optional[str] = None
     etf_univ_by_code = {str(u.get("code") or "").zfill(6): u for u in (etf_radar.get("universe") or []) if isinstance(u, Mapping)}
-    if not is_offensive and total_assets > 0:
-        if panic_campaign.get("active"):
+    _etf_lock_fp: Optional[Path] = None
+    _etf_lock_rebal_every = 5
+    _etf_lock_needs_renew = False
+
+    if total_assets > 0:
+        if (not is_offensive) and panic_campaign.get("active"):
             etf_rebal_locked = True
             etf_lock_next_date = str(panic_campaign.get("exit_deadline_date") or "") or None
             etf_lock_reason = f"AR4.8 冰点战役 T+{int(panic_campaign.get('held_days') or 0)}/{int(panic_campaign.get('max_hold_days') or 5)} 期间冻结现有防守底仓，待战役结束统一重评"
         elif acct["account_id"] == DEFAULT_PRIMARY_ACCOUNT_ID and (panic_campaign_dir is not None or accounts_overview is None):
             try:
-                from services.g3.panic_campaign import count_trading_days_between
+                from services.g3.panic_campaign import add_trading_days, count_trading_days_between
 
                 lock_dir = Path(panic_campaign_dir) if panic_campaign_dir is not None else runtime_path("acct1_advisor")
-                lock_fp = lock_dir / "etf_rebal_lock.json"
-                if lock_fp.is_file():
-                    l_doc = json.loads(lock_fp.read_text(encoding="utf-8-sig"))
+                _etf_lock_fp = lock_dir / "etf_rebal_lock.json"
+                if _etf_lock_fp.is_file():
+                    l_doc = json.loads(_etf_lock_fp.read_text(encoding="utf-8-sig"))
                     last_dt = str(l_doc.get("last_rebal_date") or "").strip()[:10]
                     locked_reg = str(l_doc.get("locked_regime") or "").strip()
-                    rebal_every = int(l_doc.get("rebal_every_days") or 5)
+                    _etf_lock_rebal_every = max(1, int(l_doc.get("rebal_every_days") or 5))
                     if last_dt and (not locked_reg or locked_reg == regime):
                         elapsed_td = count_trading_days_between(last_dt, today_str)
-                        if 0 <= elapsed_td < rebal_every:
+                        if 0 <= elapsed_td < _etf_lock_rebal_every:
                             etf_rebal_locked = True
-                            etf_lock_next_date = str(l_doc.get("next_scheduled_rebal_date") or "") or None
-                            etf_lock_reason = f"AR4.8 防守 ETF 5日轮动锁（上次调仓 {last_dt}，已持 {elapsed_td}/{rebal_every} 交易日且大盘周期未切换）"
+                            etf_lock_next_date = str(l_doc.get("next_scheduled_rebal_date") or add_trading_days(last_dt, _etf_lock_rebal_every))
+                            etf_lock_reason = (
+                                f"AR4.8 {'进攻' if is_offensive else '防守'} ETF 5日轮动锁"
+                                f"（上次调仓 {last_dt}，已持 {elapsed_td}/{_etf_lock_rebal_every} 交易日且大盘周期未切换）"
+                            )
+                        else:
+                            _etf_lock_needs_renew = True
+                    else:
+                        _etf_lock_needs_renew = True
+                else:
+                    _etf_lock_needs_renew = True
             except Exception:
                 pass
 
     if etf_rebal_locked and total_assets > 0:
         rem_budget = etf_budget_pct
-        held_def_etfs = [
+        held_locked_etfs = [
             h_e for h_e in acct["holdings"]
             if h_e.get("is_etf") and int(h_e.get("shares") or 0) > 0
-            and str((etf_univ_by_code.get(h_e["code"]) or {}).get("asset_class") or "bond") != "cn_broad"
+            and (
+                (is_offensive and str((etf_univ_by_code.get(h_e["code"]) or {}).get("asset_class") or "") == "cn_broad")
+                or ((not is_offensive) and str((etf_univ_by_code.get(h_e["code"]) or {}).get("asset_class") or "bond") != "cn_broad")
+            )
         ]
-        for h_e in held_def_etfs:
+        for h_e in held_locked_etfs:
             c6 = h_e["code"]
             e_px = float((holding_live_quotes.get(c6) or {}).get("price") or h_e["current_price"] or 0.0)
             cur_w_pct = (h_e["shares"] * e_px / total_assets * 100.0) if e_px > 0 else 0.0
@@ -874,7 +891,7 @@ def compile_ar3_rebalance_plan(
                         "code": c6,
                         "name": str(u_info.get("name") or h_e.get("name") or c6),
                         "asset_kind": "etf",
-                        "entry_rule": "defensive_etf_rebal_lock",
+                        "entry_rule": "offensive_etf_rebal_lock" if is_offensive else "defensive_etf_rebal_lock",
                         "is_panic_etf": False,
                         "target_weight_pct": kept_e_w,
                         "ref_price": round(e_px, 4),
@@ -887,6 +904,37 @@ def compile_ar3_rebalance_plan(
                         "net_profit_yoy_pct": None,
                         "qdii_notice": None,
                     }
+
+    # 满 5 交易日或周期切换触发重评时，自动原子续写 etf_rebal_lock.json，避免到期退回天天重算
+    if (
+        persist
+        and _etf_lock_needs_renew
+        and _etf_lock_fp is not None
+        and etf_targets
+        and not panic_campaign.get("active")
+    ):
+        try:
+            from services.g3.panic_campaign import add_trading_days
+
+            next_rebal_dt = add_trading_days(today_str, _etf_lock_rebal_every)
+            new_lock_doc = {
+                "schema": "ar48_etf_rebal_lock/1",
+                "account_id": acct["account_id"],
+                "last_rebal_date": today_str,
+                "locked_regime": regime,
+                "rebal_every_days": _etf_lock_rebal_every,
+                "next_scheduled_rebal_date": next_rebal_dt,
+                "locked_codes": [str(x["code"]).zfill(6) for x in etf_targets],
+                "note": "AR4.8 simulate_ar45_physical(rebal_every=5) 自动续锁：满5交易日或周期切换自动重评并更新。",
+                "updated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            _etf_lock_fp.parent.mkdir(parents=True, exist_ok=True)
+            tmp_fp = _etf_lock_fp.with_suffix(".json.tmp")
+            tmp_fp.write_text(json.dumps(new_lock_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp_fp.replace(_etf_lock_fp)
+            etf_lock_next_date = next_rebal_dt
+        except Exception:
+            pass
 
     cash_defense_pct = max(0.0, float(etf_radar.get("cash_defense_pct") or 0.0))
     rem_etf_budget = max(0.0, etf_budget_pct - cash_defense_pct - sum(frozen_etf_weights.values()))
@@ -1353,7 +1401,8 @@ def compile_ar3_rebalance_plan(
             )
             imm_sh = int(bo["immediate_shares"]) if bo else 0
             post_sh = int(bo["post_sell_shares"]) if bo else 0
-            if bounds_info["buy_price_status"] == "below_min" or "etf_below_ma20" in skip_buy or "below_min_buy" in skip_buy:
+            is_etf_ma20_soft = h["is_etf"] and entry_rule == "trend_above_ma20"
+            if (not is_etf_ma20_soft) and (bounds_info["buy_price_status"] == "below_min" or "below_min_buy" in skip_buy):
                 ai_label = f"🚫 已破放弃线 ¥{bounds_info['min_buy_price']} · 不再加仓"
                 ai_tone = "red"
                 ai_detail = bounds_info["min_buy_reason"] or _humanize_skip_reason(skip_buy)
@@ -1365,6 +1414,9 @@ def compile_ar3_rebalance_plan(
                 can_execute = True
                 if bounds_info["buy_price_status"] == "above_max":
                     ai_label = "⚠️ 已涨离买点 · 谨慎加仓"
+                    ai_tone = "amber"
+                elif is_etf_ma20_soft and bounds_info["buy_price_status"] == "below_min":
+                    ai_label = "⚠️ 盘中暂低MA20 · T-1已确认可买"
                     ai_tone = "amber"
                 else:
                     ai_label = "⚡ 10m 触发 · 可加仓" if live_buy else "欠配 · 建议加仓"
@@ -1560,7 +1612,8 @@ def compile_ar3_rebalance_plan(
         sug_sh = int(live_buy["shares"]) if live_buy else (imm_sh if imm_sh >= 100 else post_sh)
 
         can_exec = False
-        if bounds_info["buy_price_status"] == "below_min" or "etf_below_ma20" in skip_buy or "below_min_buy" in skip_buy:
+        is_etf_ma20_soft = is_etf and entry_rule == "trend_above_ma20"
+        if (not is_etf_ma20_soft) and (bounds_info["buy_price_status"] == "below_min" or "below_min_buy" in skip_buy):
             ai_label = f"🚫 已破放弃线 ¥{bounds_info['min_buy_price']} · 不再买"
             ai_tone = "red"
             ai_detail = bounds_info["min_buy_reason"] or _humanize_skip_reason(skip_buy)
@@ -1573,10 +1626,13 @@ def compile_ar3_rebalance_plan(
             if bounds_info["buy_price_status"] == "above_max":
                 ai_label = "⚠️ 已涨离买点 · 谨慎追高"
                 ai_tone = "amber"
+            elif is_etf_ma20_soft and bounds_info["buy_price_status"] == "below_min":
+                ai_label = "⚠️ 盘中暂低MA20 · T-1已确认可买"
+                ai_tone = "amber"
             else:
                 ai_label = "⚡ 10m 触发 · 可立即买入" if live_buy else "现金充足 · 可买入"
                 ai_tone = "emerald"
-            ai_detail = str(tgt.get("reason") or "AR4.7 目标配置建仓")
+            ai_detail = str(tgt.get("reason") or "AR4.8 目标配置建仓")
         else:
             ai_label = "待卖出回款后买入"
             ai_tone = "zinc"
