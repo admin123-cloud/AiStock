@@ -321,87 +321,41 @@ def owner_using_panel(window: Any) -> bool:
 
 
 def _bring_panel_foreground(window: Any) -> dict[str, Any]:
-    """把面板带到前台并给键盘焦点（AttachThreadInput 跨线程授权）。
-
-    仅在 owner_using_panel=False（Owner 不在面板上）时由热键通道调用。"""
+    """已停用前台抢焦点：零抢焦点铁律下不再调用 SetForegroundWindow/BringWindowToTop。"""
     import ctypes
 
     hwnd = int(getattr(window, "handle", 0) or 0)
     user32 = ctypes.windll.user32
     fg = int(user32.GetForegroundWindow() or 0)
-    if fg == hwnd:
-        return {"ok": True, "foreground": True, "attached": False}
-    fg_thread = int(user32.GetWindowThreadProcessId(fg, None)) if fg else 0
-    target_thread = int(user32.GetWindowThreadProcessId(hwnd, None))
-    attached = bool(fg_thread and target_thread and fg_thread != target_thread)
-    if attached:
-        user32.AttachThreadInput(fg_thread, target_thread, True)
-    user32.ShowWindow(hwnd, 9)   # SW_RESTORE
-    # hwndInsertAfter=0 (HWND_TOP) + SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW
-    user32.SetWindowPos(hwnd, 0, 0, 0, 0, 0, 0x0043)
-    user32.BringWindowToTop(hwnd)
-    user32.SetForegroundWindow(hwnd)
-    user32.SetFocus(hwnd)
-    if attached:
-        user32.AttachThreadInput(fg_thread, target_thread, False)
-    time.sleep(0.15)
-    ok = int(user32.GetForegroundWindow() or 0) == hwnd
-    return {"ok": ok, "foreground": ok, "attached": attached}
+    return {"ok": fg == hwnd, "foreground": fg == hwnd, "attached": False}
 
 
 def switch_account_via_hotkey(window: Any, hotkey: str) -> dict[str, Any]:
-    """通道A 真机路径：Owner 不在用 → 面板前台化 → SendInput Alt+<hotkey>。
+    """通道A 纯后台路径：零抢前台、零 SendInput，直接向目标窗投递 WM_SYSKEYDOWN/UP Alt+<hotkey>。
 
-    只是把"已发出"，是否生效由调用方 OCR 身份自证裁决（fail-closed）。
-    hotkey 仅接受数字（注册表 hotkey 契约 '1'/'2'）。
-    comtypes/Windows 缺席 → {"ok": False, "reason": "not_windows"}。"""
+    只是把"已发出"，是否生效由调用方身份自证裁决（fail-closed）；失败不回退前台键鼠，直接上抛触发双告警。
+    hotkey 仅接受数字（注册表 hotkey 契约 '1'/'2'）。"""
     key = str(hotkey or "").strip()
     if not key.isdigit() or len(key) != 1:
         return {"ok": False, "reason": "hotkey_not_digit", "hotkey": hotkey}
     try:
         import ctypes
-        from ctypes import wintypes
 
         user32 = ctypes.windll.user32
         hwnd = int(getattr(window, "handle", 0) or 0)
         if not hwnd:
             return {"ok": False, "reason": "no_window_handle"}
-        if user32.GetForegroundWindow() != hwnd:
-            pre = _bring_panel_foreground(window)
-            if not pre.get("ok"):
-                return {"ok": False, "reason": "foreground_failed",
-                        "detail": pre}
 
-        VK_MENU = 0x12
-        VK_KEY = 0x30 + int(key)          # '1'..'9'
-        KEYEVENTF_KEYUP = 0x0002
-        INPUT_KEYBOARD = 1
-
-        class _KEYBDINPUT(ctypes.Structure):
-            _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
-                        ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
-                        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
-
-        class _INPUTUNION(ctypes.Union):
-            _fields_ = [("ki", _KEYBDINPUT), ("padding", ctypes.c_byte * 32)]
-
-        class _INPUT(ctypes.Structure):
-            _fields_ = [("type", wintypes.DWORD), ("union", _INPUTUNION)]
-
-        def _key(vk: int, up: bool = False) -> _INPUT:
-            inp = _INPUT()
-            inp.type = INPUT_KEYBOARD
-            inp.union.ki = _KEYBDINPUT(vk, 0,
-                                       KEYEVENTF_KEYUP if up else 0, 0, None)
-            return inp
-
-        seq = [_key(VK_MENU), _key(VK_KEY), _key(VK_KEY, up=True),
-               _key(VK_MENU, up=True)]
-        arr = (_INPUT * len(seq))(*seq)
-        sent = user32.SendInput(len(seq), arr, ctypes.sizeof(_INPUT))
-        note_self_injection()
-        if sent != len(seq):
-            return {"ok": False, "reason": "sendinput_failed", "sent": sent}
+        WM_SYSKEYDOWN = 0x0104
+        WM_SYSKEYUP = 0x0105
+        VK_KEY = 0x30 + int(key)  # '1'..'9'
+        # bit 29 = Alt held (0x20000000)
+        lparam_down = 0x20000001
+        lparam_up = 0xE0000001
+        ok1 = bool(user32.PostMessageW(hwnd, WM_SYSKEYDOWN, VK_KEY, lparam_down))
+        ok2 = bool(user32.PostMessageW(hwnd, WM_SYSKEYUP, VK_KEY, lparam_up))
+        if not (ok1 and ok2):
+            return {"ok": False, "reason": "postmessage_hotkey_failed"}
         return {"ok": True, "channel": CHANNEL_HOTKEY, "hotkey": key}
     except Exception as exc:  # noqa: BLE001 - 非 Windows/COM 缺席
         return {"ok": False, "reason": "hotkey_error",
@@ -735,23 +689,45 @@ def _uia_select_account(hwnd: int, expect_hint: str, *,
         _safe(ip.Invoke)
         return True
 
-    def _item_click(elem) -> bool:
-        """真实单击账号列表项中心（坐标严格取自该项 BoundingRectangle；
-        调用前必须已过 Owner 离席守卫）。"""
+    def _win32_cb_select(target_text: str) -> bool:
+        """纯后台 Win32 ComboBox 切号（CB_SETCURSEL + WM_COMMAND CBN_SELCHANGE），零鼠标、零抢焦点。"""
         try:
             import ctypes
 
-            rect = _prop(elem, "CurrentBoundingRectangle")
-            x = (int(getattr(rect, "left", 0)) + int(getattr(rect, "right", 0))) // 2
-            y = (int(getattr(rect, "top", 0)) + int(getattr(rect, "bottom", 0))) // 2
-            if x <= 0 or y <= 0:
+            cb_hwnd = int(_prop(combo, "CurrentNativeWindowHandle") or 0)
+            if cb_hwnd <= 0:
                 return False
             user32 = ctypes.windll.user32
-            user32.SetCursorPos(x, y)
-            time.sleep(0.08)
-            user32.mouse_event(0x0002, 0, 0, 0, 0)   # LEFTDOWN
-            user32.mouse_event(0x0004, 0, 0, 0, 0)   # LEFTUP
-            note_self_injection()
+            CB_GETCOUNT = 0x0146
+            CB_GETLBTEXTLEN = 0x0149
+            CB_GETLBTEXT = 0x0148
+            CB_SETCURSEL = 0x014E
+            WM_COMMAND = 0x0111
+            CBN_SELCHANGE = 1
+            count = int(user32.SendMessageW(cb_hwnd, CB_GETCOUNT, 0, 0) or 0)
+            if count <= 0:
+                return False
+            hit_idx = -1
+            for idx in range(count):
+                ln = int(user32.SendMessageW(cb_hwnd, CB_GETLBTEXTLEN, idx, 0) or 0)
+                if ln <= 0:
+                    continue
+                buf = ctypes.create_unicode_buffer(ln + 2)
+                user32.SendMessageW(cb_hwnd, CB_GETLBTEXT, idx, ctypes.addressof(buf))
+                txt = str(buf.value or "").strip()
+                if txt == target_text or (expect_hint and expect_hint in txt):
+                    hit_idx = idx
+                    break
+            if hit_idx < 0:
+                return False
+            res = int(user32.SendMessageW(cb_hwnd, CB_SETCURSEL, hit_idx, 0))
+            if res < 0:
+                return False
+            parent = int(user32.GetParent(cb_hwnd) or 0)
+            ctrl_id = int(user32.GetDlgCtrlID(cb_hwnd) or 0)
+            if parent > 0:
+                wparam = ((CBN_SELCHANGE & 0xFFFF) << 16) | (ctrl_id & 0xFFFF)
+                user32.PostMessageW(parent, WM_COMMAND, wparam, cb_hwnd)
             return True
         except Exception:  # noqa: BLE001
             return False
@@ -772,18 +748,14 @@ def _uia_select_account(hwnd: int, expect_hint: str, *,
                 return {"ok": True, "matched": matched_name, "items": names,
                         "expand": expand_via, "scope": scope_used,
                         "anchor": anchor, "actions": actions}
-        # 真实单击兜底：重展开取新鲜下拉+新鲜列表项（点击紧随扫描，防
-        # 下拉已闭合→盲点误击其他控件），且必须再次通过 Owner 离席守卫。
-        fresh_via = _do_expand()
-        fresh, _names2, _scope2, _reason2 = _scan_match()
-        if fresh is not None and fresh_via and not _owner_active():
-            if _item_click(fresh):
-                actions.append("click")
-                if _quick_flip(reads=3):
-                    return {"ok": True, "matched": matched_name,
-                            "items": names, "expand": expand_via,
-                            "scope": scope_used, "anchor": anchor,
-                            "actions": actions}
+        # 纯后台 Win32 CB_SETCURSEL + CBN_SELCHANGE（彻底移除物理鼠标点击兜底；失败直接 fail-closed 触发双告警）
+        if _win32_cb_select(matched_name):
+            actions.append("win32_cb_setcursel")
+            if _quick_flip(reads=3):
+                return {"ok": True, "matched": matched_name,
+                        "items": names, "expand": expand_via,
+                        "scope": scope_used, "anchor": anchor,
+                        "actions": actions}
     except Exception as exc:  # noqa: BLE001
         _collapse_best_effort()
         return {"ok": False, "reason": "select_error",
