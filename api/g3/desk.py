@@ -412,6 +412,28 @@ def get_g3_desk(
         if daily_plan.get("action_mode") == "stop_alert":
             stop_alert_count += 1
 
+        ai_sent = lookup_stock_ai_sentinel(code, saved_doc=saved_screening_doc)
+        if ai_sent is None and not code.startswith(("51", "56", "58", "159", "16")):
+            ai_gate_h = evaluate_buy_risk_gate(
+                code,
+                name=name,
+                is_etf=False,
+                saved_doc=saved_screening_doc,
+                recent_st_map=recent_st_map,
+            )
+            if ai_gate_h["risk_light"] != "unknown":
+                ai_sent = {
+                    "code6": code,
+                    "risk_light": ai_gate_h["risk_light"],
+                    "forbid_forward_t": ai_gate_h["risk_light"] == "red",
+                    "catalyst_score": ai_gate_h["catalyst_score"],
+                    "catalyst_type": "底线排雷",
+                    "risk_flags": ai_gate_h["risk_flags"],
+                    "one_line_thesis": ai_gate_h["one_line_thesis"],
+                    "source": ai_gate_h["source"],
+                    "decision_date": ai_gate_h["decision_date"],
+                    "updated_at": None,
+                }
         cards.append({
             "code": code,
             "name": name,
@@ -440,33 +462,7 @@ def get_g3_desk(
             "open_t_exposure": exposure_by_code.get(code),
             "armed_sides": s_info.get("sides") or {},
             "hard_stop": contract_stop.get(code),
-            "ai_sentinel": (
-                lookup_stock_ai_sentinel(code, saved_doc=saved_screening_doc)
-                or (
-                    lambda g: {
-                        "code6": code,
-                        "risk_light": g["risk_light"],
-                        "forbid_forward_t": g["risk_light"] == "red",
-                        "catalyst_score": g["catalyst_score"],
-                        "catalyst_type": "底线排雷",
-                        "risk_flags": g["risk_flags"],
-                        "one_line_thesis": g["one_line_thesis"],
-                        "source": g["source"],
-                        "decision_date": g["decision_date"],
-                        "updated_at": None,
-                    }
-                    if g["risk_light"] != "unknown"
-                    else None
-                )(
-                    evaluate_buy_risk_gate(
-                        code,
-                        name=name,
-                        is_etf=code.startswith(("51", "56", "58", "159", "16")),
-                        saved_doc=saved_screening_doc,
-                        recent_st_map=recent_st_map,
-                    )
-                )
-            ),
+            "ai_sentinel": ai_sent,
         })
 
     # 按实战优先级排序：可做T & 风险/机会高优先排前，不可做T零股排后

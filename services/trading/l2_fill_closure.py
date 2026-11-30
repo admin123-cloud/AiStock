@@ -98,7 +98,11 @@ def normalize_fill_record(
     if side is None:
         return None, f"unsupported_side:{raw.get('side') or raw.get('operation')}"
 
-    raw_qty = raw.get("qty") if raw.get("qty") is not None else raw.get("volume")
+    raw_qty = (
+        raw.get("qty")
+        if raw.get("qty") is not None
+        else (raw.get("quantity") if raw.get("quantity") is not None else raw.get("volume"))
+    )
     try:
         qty = int(round(float(raw_qty)))
     except (TypeError, ValueError):
