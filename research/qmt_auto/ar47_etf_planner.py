@@ -653,6 +653,20 @@ def evaluate_rebalance_lock(
     return False, held_locked_targets, "locked_within_%dd_of_%dd" % (days_elapsed, rebal_every_days)
 
 
+def build_renewed_lock_state(trade_date, signal, effective_targets=None, rebal_every_days=5):
+    """构造可序列化给 :8791 桥接服务的 5 日轮动锁最新状态（兼容 AR4.8 全周期续锁）。"""
+    sig = signal or {}
+    targets = effective_targets if effective_targets is not None else (sig.get("targets") or {})
+    return {
+        "last_rebal_date": str(trade_date or "")[:10],
+        "locked_regime": "offensive" if sig.get("is_offensive") else "defensive",
+        "panic_triggered": bool(sig.get("panic_triggered")),
+        "rebal_every_days": max(1, int(rebal_every_days)),
+        "target_codes": sorted(list(targets.keys())),
+        "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
 # ==============================================================================
 # 6. 盘中 MA20 门禁 + 整百股资金利用率最大化 + 幂等指令生成
 # ==============================================================================
@@ -668,7 +682,7 @@ def make_idempotent_order_remark(trade_date, batch_seq, side, code, retry_idx=0)
     return remark[:32]
 
 
-def check_buy_price_gate(live_px, target, max_chase_pct=0.015):
+def check_buy_price_gate(live_px, target, max_chase_pct=0.015, hard_ma20_gate=True):
     """检验盘中实时买价是否满足 `live_px >= MA20` 与不追高上限。返回 `(ok, reason)`。"""
     px = float(live_px or 0.0)
     if px <= 0.0:
@@ -676,7 +690,7 @@ def check_buy_price_gate(live_px, target, max_chase_pct=0.015):
 
     entry_rule = str(target.get("entry_rule") or "trend_above_ma20")
     ma20 = float(target.get("ma20") or 0.0)
-    if entry_rule != "panic_rebound_30m" and ma20 > 0.0 and px < ma20:
+    if hard_ma20_gate and entry_rule != "panic_rebound_30m" and ma20 > 0.0 and px < ma20:
         return False, "live_px_below_ma20(%.4f<%.4f)" % (px, ma20)
 
     ref_px = float(target.get("ref_price") or 0.0)
@@ -701,6 +715,7 @@ def build_rebalance_instructions(
     fee_buffer_rate=0.0008,
     max_chase_pct=0.015,
     min_delta_yuan=500.0,
+    hard_ma20_gate=True,
 ):
     """生成严格对齐先卖后买、整百股资金利用率最大化与 KillSwitch 校验的指令包。
 
@@ -746,7 +761,7 @@ def build_rebalance_instructions(
             gate_rejections.append({"code": qc, "reason": sym_reason})
             continue
         px = float((live_prices or {}).get(qc) or tgt.get("ref_price") or 0.0)
-        ok_px, px_reason = check_buy_price_gate(px, tgt, max_chase_pct=max_chase_pct)
+        ok_px, px_reason = check_buy_price_gate(px, tgt, max_chase_pct=max_chase_pct, hard_ma20_gate=hard_ma20_gate)
         if not ok_px:
             gate_rejections.append({"code": qc, "reason": px_reason})
             continue
@@ -932,13 +947,17 @@ class OmsOrderManager(object):
         cancel_timeout_sec=60.0,
         max_chase_retries=2,
         chase_ticks=2,
+        max_chase_pct=0.015,
     ):
         self.cfg = cfg or KillSwitchConfig()
         self.cancel_timeout_sec = float(cancel_timeout_sec)
         self.max_chase_retries = int(max_chase_retries)
         self.chase_ticks = int(chase_ticks)
+        self.max_chase_pct = float(max_chase_pct)
         self.records_by_remark = {}
         self.sysid_to_remark = {}
+        self.superseded_sysids = set()
+        self.seen_trade_ids = set()
         self.trade_date = ""
         self.batch_seq = 1
         self.daily_order_count = 0
@@ -950,9 +969,54 @@ class OmsOrderManager(object):
             self.trade_date = trade_date
             self.records_by_remark = {}
             self.sysid_to_remark = {}
+            self.superseded_sysids = set()
+            self.seen_trade_ids = set()
             self.batch_seq = 1
             self.daily_order_count = 0
             self.sell_phase_confirmed_empty_or_done = False
+
+    def export_state(self):
+        """导出可 JSON 序列化的当日 OMS 快照，供 `:8791` HTTP 桥接持久化防重启丢单。"""
+        return {
+            "trade_date": self.trade_date,
+            "batch_seq": int(self.batch_seq),
+            "daily_order_count": int(self.daily_order_count),
+            "circuit_tripped": bool(self.circuit_tripped),
+            "sell_phase_confirmed_empty_or_done": bool(self.sell_phase_confirmed_empty_or_done),
+            "records_by_remark": dict(self.records_by_remark),
+            "sysid_to_remark": dict(self.sysid_to_remark),
+            "superseded_sysids": sorted(list(self.superseded_sysids)),
+            "seen_trade_ids": sorted(list(self.seen_trade_ids)),
+        }
+
+    def load_state(self, doc, today_str=""):
+        """从 `:8791` HTTP 桥接恢复当日 OMS 状态（跨日自动忽略旧单仅做日期切换）。"""
+        if not isinstance(doc, dict):
+            return False
+        doc_date = str(doc.get("trade_date") or "").strip()[:10]
+        target_date = str(today_str or doc_date or "").strip()[:10]
+        if target_date and doc_date != target_date:
+            self.reset_for_new_day(target_date)
+            return False
+        self.trade_date = doc_date or self.trade_date
+        self.batch_seq = max(1, int(doc.get("batch_seq") or 1))
+        self.daily_order_count = max(0, int(doc.get("daily_order_count") or 0))
+        self.circuit_tripped = bool(doc.get("circuit_tripped"))
+        self.sell_phase_confirmed_empty_or_done = bool(doc.get("sell_phase_confirmed_empty_or_done"))
+        self.records_by_remark = dict(doc.get("records_by_remark") or {})
+        self.sysid_to_remark = dict(doc.get("sysid_to_remark") or {})
+        self.superseded_sysids = set([str(x) for x in (doc.get("superseded_sysids") or []) if x])
+        self.seen_trade_ids = set([str(x) for x in (doc.get("seen_trade_ids") or []) if x])
+        return True
+
+    def has_pending_sells(self):
+        return self._active_sells_pending()
+
+    def has_active_orders(self):
+        for rec in self.records_by_remark.values():
+            if rec["status"] not in ("FILLED", "CANCELED", "REJECTED", "EXHAUSTED"):
+                return True
+        return False
 
     def register_intent(self, order_dict, now_ts=None):
         """幂等注册一笔母单意向（同一 remark 绝不二次发单）。返回 `(is_new, rec)`。"""
@@ -1048,9 +1112,13 @@ class OmsOrderManager(object):
         status_code = safe_getattr_first(order_obj, ("m_nOrderStatus", "m_eEntrustStatus", "m_nStatus", "status_code"), None)
         status_text = str(safe_getattr_first(order_obj, ("m_strStatus", "status_text"), "") or "")
 
+        if sys_id and sys_id in self.superseded_sysids:
+            return None
         rec = self._find_record(remark, sys_id)
         if not rec:
             return None
+        if remark and remark != rec["active_remark"]:
+            return rec
         if sys_id:
             rec["order_sys_id"] = sys_id
             self.sysid_to_remark[sys_id] = rec["base_remark"]
@@ -1072,15 +1140,30 @@ class OmsOrderManager(object):
         elif is_canceled:
             # 若撤单因“60s 超时追单”而发起，且尚有剩余未成股数且未超最大追单次数，转入 READY_TO_SUBMIT 等下一跳改价重发
             if rec["status"] == "CANCELING" and rec["remaining_shares"] >= 100 and rec["retry_count"] < self.max_chase_retries:
-                rec["retry_count"] += 1
+                next_retry = rec["retry_count"] + 1
                 tick = etf_tick_size(rec["code"])
                 delta = self.chase_ticks * tick
                 new_px = rec["limit_price"] + delta if rec["side"] == "BUY" else max(tick, rec["limit_price"] - delta)
-                rec["limit_price"] = round_price(new_px, tick)
+                new_px = round_price(new_px, tick)
+                ref_px = float(rec.get("ref_price") or 0.0)
+                if rec["side"] == "BUY" and ref_px > 0.0 and self.max_chase_pct > 0.0:
+                    ceiling = ref_px * (1.0 + float(self.max_chase_pct))
+                    if new_px > ceiling + 1e-6:
+                        rec["status"] = "EXHAUSTED"
+                        rec["last_error"] = "chase_cap_exceeded_on_retry(%.4f>%.4f)" % (new_px, ceiling)
+                        return rec
+                rec["retry_count"] = next_retry
+                rec["limit_price"] = new_px
+                # 将旧子单 sys_id 标记为已作废防全量轮询回放覆盖 _R1_ 状态
+                if rec.get("order_sys_id"):
+                    self.superseded_sysids.add(rec["order_sys_id"])
+                    self.sysid_to_remark.pop(rec["order_sys_id"], None)
                 # 将 active_remark 后缀切换为 _R{retry_count} 保持新子单幂等
                 rec["active_remark"] = rec["base_remark"].replace("_R0_", "_R%d_" % rec["retry_count"])
                 rec["order_sys_id"] = ""
                 rec["status"] = "READY_TO_SUBMIT"
+            elif rec["status"] == "CANCELING":
+                rec["status"] = "EXHAUSTED" if rec["retry_count"] >= self.max_chase_retries else "CANCELED"
             else:
                 rec["status"] = "CANCELED"
         elif rec["filled_shares"] > 0:
@@ -1088,16 +1171,23 @@ class OmsOrderManager(object):
         return rec
 
     def on_deal_update(self, deal_obj):
-        """消费 QMT `deal_callback` 成交主推并更新均价/金额，返回标准化成交回执。"""
+        """消费 QMT `deal_callback` 成交主推并更新均价/金额，按 trade_id 严格去重。"""
         remark = str(safe_getattr_first(deal_obj, ("m_strRemark", "order_remark", "remark"), "") or "")
         sys_id = str(safe_getattr_first(deal_obj, ("m_strOrderSysID", "m_strEntrustNo", "order_sys_id"), "") or "")
         trade_id = str(safe_getattr_first(deal_obj, ("m_strTradeID", "trade_id"), "") or "")
         deal_vol = int(safe_getattr_first(deal_obj, ("m_nVolume", "m_nBusinessVol", "volume"), 0) or 0)
         deal_px = float(safe_getattr_first(deal_obj, ("m_dPrice", "m_dTradedPrice", "price"), 0.0) or 0.0)
+        fee = float(safe_getattr_first(deal_obj, ("m_dComission", "m_dCommission", "fee"), 0.0) or 0.0)
+
+        duplicated = False
+        if trade_id:
+            if trade_id in self.seen_trade_ids:
+                duplicated = True
+            else:
+                self.seen_trade_ids.add(trade_id)
 
         rec = self._find_record(remark, sys_id)
-        if rec and deal_vol > 0 and deal_px > 0:
-            # 若成交条来自累积而非增量，注意保护不超 target_shares；单笔增量可做累加校验
+        if (not duplicated) and rec and deal_vol > 0 and deal_px > 0:
             new_tot_amt = rec["fill_amount"] + deal_vol * deal_px
             new_tot_vol = min(rec["target_shares"], rec["filled_shares"] + deal_vol)
             if new_tot_vol > 0:
@@ -1114,10 +1204,14 @@ class OmsOrderManager(object):
             "trade_date": self.trade_date,
             "order_sys_id": sys_id,
             "trade_id": trade_id,
-            "order_remark": remark,
+            "order_remark": (rec["active_remark"] if (not remark and rec) else remark),
             "code": normalize_qmt_code(safe_getattr_first(deal_obj, ("m_strInstrumentID", "code"), "")),
+            "side": (rec["side"] if rec else ""),
+            "shares": deal_vol,
             "volume": deal_vol,
             "price": deal_px,
+            "fee": fee,
+            "duplicated": duplicated,
         }
 
     def collect_timeout_cancellations(self, now_ts=None):

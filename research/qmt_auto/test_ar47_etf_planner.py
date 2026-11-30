@@ -318,3 +318,295 @@ def test_local_bridge_stub_isolation_and_dual_channel_fault_alert(tmp_path) -> N
     assert [x[0] for x in sent_alerts] == ["ilink_bridge", "qq_email"]
     assert svc.get_status()["today_fills_count"] == 1
     assert make_http_handler(svc) is not None
+
+
+EXECUTOR_PATH = Path(__file__).resolve().parent / "qmt_ar47_etf_live_executor.py"
+
+
+def _load_executor_module():
+    spec = importlib.util.spec_from_file_location("qmt_ar47_etf_live_executor", str(EXECUTOR_PATH))
+    mod = importlib.util.module_from_spec(spec)
+    assert spec and spec.loader
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_phase2_executor_gbk_zero_file_read_and_safety_locks(monkeypatch) -> None:
+    """阶段二执行器必须严格 GBK、零 xtquant/builtins.open 读依赖、通过 QMT 3.6.8 编译且默认双锁零实盘发单。"""
+    raw = EXECUTOR_PATH.read_bytes()
+    assert raw.startswith(b"#coding:gbk")
+    text = raw.decode("gbk", errors="strict")
+    tree = ast.parse(text)
+
+    imported: set[str] = set()
+    bare_open_calls = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open":
+            bare_open_calls += 1
+
+    assert "xtquant" not in imported
+    assert bare_open_calls == 0, "阶段二脚本必须完全通过 :8791 HTTP 读写状态，禁用 open() 防 Foribdden FileIO"
+
+    if QMT_PYTHONW.is_file():
+        res = subprocess.run(
+            [str(QMT_PYTHONW), "-m", "py_compile", str(EXECUTOR_PATH)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert res.returncode == 0, f"QMT pythonw 编译阶段二执行器失败: {res.stderr}"
+
+    mod = _load_executor_module()
+    assert mod.DRY_RUN is True
+    assert mod.ARM_LIVE_TRADING is False
+
+    calls = []
+    monkeypatch.setattr(mod, "passorder", lambda *a, **k: calls.append(("passorder", a)), raising=False)
+    monkeypatch.setattr(mod, "cancel", lambda *a, **k: calls.append(("cancel", a)), raising=False)
+    monkeypatch.setattr(mod, "get_trade_detail_data", lambda *a: [], raising=False)
+    monkeypatch.setattr(mod, "_http_get_direct", lambda url, timeout_sec=5.0: (
+        200,
+        {"ok": True, "account_id": "TEST_DRY", "lock_state": {}, "oms_state": {}, "runtime_config": {}}
+        if "/qmt/state" in url else {
+            "version": "AR4.8", "regime": "defensive", "is_offensive": False,
+            "etf_radar": {"targets": [{"code": "511260", "ts_code": "511260.SH", "name": "十年国债ETF", "ma20": 135.8, "live_price": 136.0, "basket_weight_pct": 100.0}], "universe": []},
+        }
+    ))
+    monkeypatch.setattr(mod, "_http_post_direct", lambda url, payload, timeout_sec=5.0: (200, {"ok": True}))
+
+    class _Ctx(object):
+        do_back_test = False
+        def is_last_bar(self): return True
+        def set_account(self, a): self.acc = a
+        def set_universe(self, u): self.univ = u
+        def run_time(self, *a): pass
+        def get_market_data_ex(self, *a, **k): return {"511260.SH": {"close": [135.8] * 25 + [136.0]}}
+        def get_full_tick(self, codes): return {"511260.SH": {"lastPrice": 136.0}}
+
+    ctx = _Ctx()
+    mod.init(ctx)
+    mod.run_executor_tick(ctx, trigger_source="unit_dryrun")
+    assert calls == []
+
+
+def test_phase2_bridge_state_order_reconcile_and_http_roundtrip(tmp_path) -> None:
+    """验证 :8791 桥接的 /qmt/state、/qmt/order、/qmt/reconcile 与瞬态 HTTP 服务闭环。"""
+    import threading
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    bridge_dir = tmp_path / "qmt_bridge"
+    bridge_dir.mkdir(parents=True, exist_ok=True)
+    (bridge_dir / "account_local.json").write_text('{"account_id": "TEST_ACCT_8791"}', encoding="utf-8")
+    (bridge_dir / "qmt_runtime_config.json").write_text(
+        '{"exclude_588_etf": true, "panic_mirror_mode": "PANIC_30_30_40", "max_single_order_yuan": 80000}',
+        encoding="utf-8",
+    )
+
+    svc = QmtBridgeStateService(base_dir=bridge_dir, notify_fn=lambda c, t, b: {"ok": True})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_http_handler(svc))
+    port = server.server_address[1]
+    th = threading.Thread(target=server.serve_forever, daemon=True)
+    th.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(base + "/qmt/state", timeout=3.0) as resp:
+            st = json.loads(resp.read().decode("utf-8"))
+        assert st["ok"] is True and st["account_id"] == "TEST_ACCT_8791"
+        assert st["runtime_config"]["exclude_588_etf"] is True
+        assert st["runtime_config"]["panic_mirror_mode"] == "PANIC_30_30_40"
+
+        for route, body in (
+            ("/qmt/state", {"account_id": "TEST_ACCT_8791", "lock_state": {"last_rebal_date": "2026-11-30", "locked_regime": "defensive"}, "oms_state": {"trade_date": "2026-11-30", "daily_order_count": 2}}),
+            ("/qmt/order", {"trade_date": "2026-11-30", "order_remark": "AS_1", "code": "511260.SH", "side": "BUY", "status": "SUBMITTED", "filled_shares": 0}),
+            ("/qmt/order", {"trade_date": "2026-11-30", "order_remark": "AS_1", "code": "511260.SH", "status": "SUBMITTED", "filled_shares": 0}),
+            ("/qmt/reconcile", {"account_id": "TEST_ACCT_8791", "holdings": {"511260.SH": {"volume": 100}}, "target_codes": ["511260.SH", "159985.SZ"]}),
+        ):
+            req = urllib.request.Request(base + route, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=3.0) as resp:
+                res = json.loads(resp.read().decode("utf-8"))
+                assert res["ok"] is True
+
+        with urllib.request.urlopen(base + "/qmt/status?account_id=TEST_ACCT_8791", timeout=3.0) as resp:
+            status_doc = json.loads(resp.read().decode("utf-8"))
+        assert status_doc["today_orders_count"] == 1
+        assert status_doc["lock_state"]["last_rebal_date"] == "2026-11-30"
+        assert status_doc["reconcile"]["aligned"] is False
+        assert status_doc["reconcile"]["missing_targets"] == ["159985.SZ"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_phase2_oms_state_roundtrip_deal_dedup_and_chase_cap() -> None:
+    """验证 OMS 断点持久化/跨日清理、trade_id 成交去重、追单 +1.5% 上限保护及续锁生成。"""
+    cfg = planner.KillSwitchConfig(max_single_order_yuan=200000.0)
+    oms = planner.OmsOrderManager(cfg=cfg, cancel_timeout_sec=60.0, max_chase_retries=2, chase_ticks=20, max_chase_pct=0.015)
+    oms.reset_for_new_day("2026-11-30")
+    oms.register_intent({"code": "159985.SZ", "name": "豆粕ETF", "side": "BUY", "shares": 1000, "ref_price": 2.200, "limit_price": 2.228, "order_remark": "AS_261130_1_B159985_R0_X1"}, now_ts=100.0)
+    oms.mark_submitted("AS_261130_1_B159985_R0_X1", "AS_261130_1_B159985_R0_X1", now_ts=100.0)
+    oms.on_order_update({"m_strRemark": "AS_261130_1_B159985_R0_X1", "m_strOrderSysID": "S10", "m_nOrderStatus": 50})
+
+    # +20 ticks -> 2.248 > 2.200 * 1.015 (2.233)，撤单后应停追 EXHAUSTED 而非破上限追买
+    oms.collect_timeout_cancellations(now_ts=170.0)
+    rec = oms.on_order_update({"m_strOrderSysID": "S10", "m_nOrderStatus": 54})
+    assert rec["status"] == "EXHAUSTED" and "chase_cap_exceeded" in rec["last_error"]
+
+    # trade_id 成交严格去重
+    oms.register_intent({"code": "511260.SH", "name": "十年国债ETF", "side": "BUY", "shares": 200, "limit_price": 136.0, "order_remark": "AS_261130_1_B511260_R0_X2"}, now_ts=200.0)
+    d1 = oms.on_deal_update({"m_strRemark": "AS_261130_1_B511260_R0_X2", "m_strTradeID": "TRD_99", "m_strInstrumentID": "511260", "m_nVolume": 100, "m_dPrice": 136.0})
+    d2 = oms.on_deal_update({"m_strRemark": "AS_261130_1_B511260_R0_X2", "m_strTradeID": "TRD_99", "m_strInstrumentID": "511260", "m_nVolume": 100, "m_dPrice": 136.0})
+    assert d1["duplicated"] is False and d2["duplicated"] is True
+    assert oms.records_by_remark["AS_261130_1_B511260_R0_X2"]["filled_shares"] == 100
+
+    # 状态序列化与同日恢复 / 跨日清零
+    snap = oms.export_state()
+    oms2 = planner.OmsOrderManager(cfg=cfg)
+    assert oms2.load_state(snap, today_str="2026-11-30") is True
+    assert "TRD_99" in oms2.seen_trade_ids and oms2.daily_order_count == 1
+    assert oms2.load_state(snap, today_str="2026-12-01") is False
+    assert oms2.daily_order_count == 0 and oms2.records_by_remark == {}
+
+    lock_doc = planner.build_renewed_lock_state("2026-11-30", {"is_offensive": False, "panic_triggered": False}, {"511260.SH": {}})
+    assert lock_doc["last_rebal_date"] == "2026-11-30" and lock_doc["target_codes"] == ["511260.SH"]
+
+
+def test_phase2_live_executor_e2e_sell_first_recalc_cancel_chase_and_circuit_breaker(monkeypatch) -> None:
+    """全流程实盘仿真：:8791恢复 -> 1_SELL先卖 -> 按回款算2_BUY -> 60s撤单追单 -> 成交回写&续锁 -> 错单熔断。"""
+    import datetime as dt_mod
+
+    mod = _load_executor_module()
+    now_holder = {"ts": 1764470000.0}
+
+    class _FakeDt(dt_mod.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt_mod.datetime.fromtimestamp(now_holder["ts"])
+
+    pass_calls = []
+    cancel_calls = []
+    posted_routes = []
+    broker_state = {
+        "available": 0.0,
+        "total_asset": 100000.0,
+        "holdings": {"510300.SH": {"volume": 10000, "can_use": 10000, "open_price": 4.0}},
+        "orders": [],
+        "deals": [],
+    }
+
+    def _fake_trade_detail(acc, acct_type, dtype, *args):
+        if dtype == "ACCOUNT":
+            return [SimpleNamespace(m_dBalance=broker_state["total_asset"], m_dAvailable=broker_state["available"], m_dAssetBalance=broker_state["total_asset"])]
+        if dtype == "POSITION":
+            rows = []
+            for qc, info in broker_state["holdings"].items():
+                code6, exch = qc.split(".")
+                rows.append(SimpleNamespace(m_strInstrumentID=code6, m_strExchangeID=exch, m_nVolume=info["volume"], m_nCanUseVolume=info["can_use"], m_dOpenPrice=info["open_price"], m_dLastPrice=info["open_price"]))
+            return rows
+        if dtype == "ORDER":
+            return list(broker_state["orders"])
+        if dtype == "DEAL":
+            return list(broker_state["deals"])
+        return []
+
+    def _fake_http_get(url, timeout_sec=5.0):
+        if "/qmt/state" in url:
+            return 200, {"ok": True, "account_id": "TEST_LIVE_ACCT", "lock_state": {}, "oms_state": {}, "runtime_config": {"account_id": "TEST_LIVE_ACCT", "exclude_588_etf": True}}
+        return 200, {
+            "version": "AR4.8", "regime": "defensive", "is_offensive": False,
+            "etf_radar": {"targets": [{"code": "159985", "ts_code": "159985.SZ", "name": "豆粕ETF", "ma20": 2.10, "live_price": 2.20, "basket_weight_pct": 100.0}], "universe": []},
+        }
+
+    def _fake_http_post(url, payload, timeout_sec=5.0):
+        posted_routes.append((url.split("127.0.0.1:8791")[-1], payload))
+        return 200, {"ok": True}
+
+    def _fake_passorder(op, ot, acc, qc, prt, px, vol, stg, qt, remark, ctx):
+        pass_calls.append({"op": op, "code": qc, "vol": vol, "px": px, "remark": remark})
+
+    def _fake_cancel(sys_id, acc, atype, ctx):
+        cancel_calls.append(sys_id)
+        return True
+
+    class _Ctx(object):
+        do_back_test = False
+        def is_last_bar(self): return True
+        def set_account(self, a): pass
+        def set_universe(self, u): pass
+        def run_time(self, *a): pass
+        def get_market_data_ex(self, *a, **k): return {"510300.SH": {"close": [4.0] * 25}, "159985.SZ": {"close": [2.10] * 24 + [2.20]}}
+        def get_full_tick(self, codes): return {"510300.SH": {"lastPrice": 4.0}, "159985.SZ": {"lastPrice": 2.20}}
+
+    monkeypatch.setattr(mod.datetime, "datetime", _FakeDt)
+    monkeypatch.setattr(mod, "DRY_RUN", False)
+    monkeypatch.setattr(mod, "ARM_LIVE_TRADING", True)
+    monkeypatch.setattr(mod, "_is_trading_window", lambda: True)
+    monkeypatch.setattr(mod, "_http_get_direct", _fake_http_get)
+    monkeypatch.setattr(mod, "_http_post_direct", _fake_http_post)
+    monkeypatch.setattr(mod, "get_trade_detail_data", _fake_trade_detail, raising=False)
+    monkeypatch.setattr(mod, "passorder", _fake_passorder, raising=False)
+    monkeypatch.setattr(mod, "cancel", _fake_cancel, raising=False)
+
+    ctx = _Ctx()
+    mod.init(ctx)
+    assert mod.ACCOUNT_ID == "TEST_LIVE_ACCT" and mod.CFG.exclude_588_etf is True
+
+    # Tick 1: 只允许先发 1_SELL 卖出 510300.SH，买单不得提前发出
+    mod.run_executor_tick(ctx, trigger_source="t1")
+    assert len(pass_calls) == 1 and pass_calls[0]["op"] == 24 and pass_calls[0]["code"] == "510300.SH"
+
+    # 卖出全部成交 -> 资金真实回款至 40,000 元
+    sell_remark = pass_calls[0]["remark"]
+    broker_state["holdings"] = {}
+    broker_state["available"] = 40000.0
+    broker_state["orders"] = [SimpleNamespace(m_strRemark=sell_remark, m_strOrderSysID="SYS_S1", m_nBusinessVol=10000, m_nOrderStatus=56)]
+    broker_state["deals"] = [SimpleNamespace(m_strRemark=sell_remark, m_strOrderSysID="SYS_S1", m_strTradeID="D_S1", m_strInstrumentID="510300", m_nVolume=10000, m_dPrice=4.0)]
+
+    # Tick 2: 确认卖单终态后按真实 40,000 元计算并发送 2_BUY 买入 159985.SZ
+    now_holder["ts"] += 15.0
+    mod.run_executor_tick(ctx, trigger_source="t2")
+    assert len(pass_calls) == 2 and pass_calls[1]["op"] == 23 and pass_calls[1]["code"] == "159985.SZ"
+    buy_remark = pass_calls[1]["remark"]
+    buy_vol = pass_calls[1]["vol"]
+    assert buy_vol > 0 and buy_vol % 100 == 0
+
+    # 买单挂单 65s 未成 -> Tick 3 触发 cancel()；模拟撤单回调后再发 _R1_ 追单
+    broker_state["orders"].append(SimpleNamespace(m_strRemark=buy_remark, m_strOrderSysID="SYS_B1", m_nBusinessVol=0, m_nOrderStatus=50))
+    now_holder["ts"] += 65.0
+    mod.run_executor_tick(ctx, trigger_source="t3")
+    assert cancel_calls == ["SYS_B1"]
+
+    mod.order_callback(ctx, SimpleNamespace(m_strOrderSysID="SYS_B1", m_nBusinessVol=0, m_nOrderStatus=54))
+    broker_state["orders"][-1] = SimpleNamespace(m_strRemark=buy_remark, m_strOrderSysID="SYS_B1", m_nBusinessVol=0, m_nOrderStatus=54)
+    now_holder["ts"] += 10.0
+    mod.run_executor_tick(ctx, trigger_source="t4")
+    assert len(pass_calls) == 3 and "_R1_" in pass_calls[2]["remark"]
+
+    # 追单成交 + 重复成交回调去重 -> 触发续锁 (/qmt/state lock_state) 与对账 (/qmt/reconcile)
+    r1_remark = pass_calls[2]["remark"]
+    deal_b1 = SimpleNamespace(m_strRemark=r1_remark, m_strOrderSysID="SYS_B2", m_strTradeID="D_B1", m_strInstrumentID="159985", m_nVolume=buy_vol, m_dPrice=2.203)
+    mod.deal_callback(ctx, deal_b1)
+    mod.deal_callback(ctx, deal_b1)
+    broker_state["holdings"] = {"159985.SZ": {"volume": buy_vol, "can_use": 0, "open_price": 2.203}}
+    broker_state["orders"].append(SimpleNamespace(m_strRemark=r1_remark, m_strOrderSysID="SYS_B2", m_nBusinessVol=buy_vol, m_nOrderStatus=56))
+    now_holder["ts"] += 10.0
+    mod.run_executor_tick(ctx, trigger_source="t5")
+
+    assert any(route == "/qmt/state" and "lock_state" in pl for route, pl in posted_routes)
+    assert any(
+        route == "/qmt/reconcile" and pl.get("target_codes") == ["159985.SZ"] and "159985.SZ" in (pl.get("holdings") or {})
+        for route, pl in posted_routes
+    )
+    fill_posts = [pl for route, pl in posted_routes if route == "/qmt/fill" and pl.get("trade_id") == "D_B1"]
+    assert len(fill_posts) == 1
+
+    # 连续 3 次柜台错单 -> 自动触发熔断开关 + 双通道故障告警
+    for i in range(3):
+        mod.orderError_callback(ctx, SimpleNamespace(orderCode="159985.SZ", userOrderId=f"ERR_{i}"), "permission_denied")
+    assert mod.OMS.circuit_tripped is True
+    assert any(route == "/qmt/alert/fault" for route, _ in posted_routes)

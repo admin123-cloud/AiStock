@@ -20,12 +20,15 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
+from urllib.parse import parse_qs, urlparse
 
 from utils.common.paths import runtime_path
 
@@ -83,8 +86,23 @@ def _default_dual_channel_notify(channel: str, title: str, body: str) -> dict[st
     return send_wechat_notification(safe_title, body, config=cfg)
 
 
+def _safe_acct_key(account_id: Any) -> str:
+    cleaned = re.sub(r"[^0-9A-Za-z_-]+", "_", str(account_id or "").strip())
+    return cleaned or "default"
+
+
+def _read_json_optional(path: Path) -> Optional[dict[str, Any]]:
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8-sig"))
+        return doc if isinstance(doc, dict) else None
+    except Exception:
+        return None
+
+
 class QmtBridgeStateService(object):
-    """封装 QMT 本地桥接状态落盘、幂等成交写入与故障双通道告警逻辑（零端口绑定依赖）。"""
+    """封装 QMT 本地桥接状态落盘、双向 HTTP 状态同期、幂等成交写入与故障双通道告警。"""
 
     def __init__(
         self,
@@ -95,6 +113,7 @@ class QmtBridgeStateService(object):
         self.base_dir = qmt_bridge_dir(base_dir)
         self.notify_fn = notify_fn or _default_dual_channel_notify
         self.fault_cooldown_sec = float(fault_cooldown_sec)
+        self._lock = threading.Lock()
 
     def handle_heartbeat(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         now_str = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
@@ -141,8 +160,109 @@ class QmtBridgeStateService(object):
             "fee": float(payload.get("fee") or 0.0),
             "dry_run": bool(payload.get("dry_run", True)),
         }
-        inserted = _append_jsonl_idempotent(self.base_dir / f"qmt_fills_{today}.jsonl", row, dedup_key)
+        with self._lock:
+            inserted = _append_jsonl_idempotent(self.base_dir / f"qmt_fills_{today}.jsonl", row, dedup_key)
         return {"ok": True, "inserted": inserted, "dedup_key": dedup_key}
+
+    def handle_order(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """幂等记录委托生命周期状态快照至 `qmt_orders_YYYY-MM-DD.jsonl`。"""
+        today = str(payload.get("trade_date") or datetime.now(BJ_TZ).strftime("%Y-%m-%d"))[:10]
+        remark = str(payload.get("active_remark") or payload.get("order_remark") or "").strip()
+        sys_id = str(payload.get("order_sys_id") or "").strip()
+        code = str(payload.get("code") or "").strip()
+        status = str(payload.get("status") or "").strip().upper()
+        filled_shares = int(payload.get("filled_shares") or 0)
+        if not code or not status:
+            return {"ok": False, "error": "invalid_order_payload"}
+        dedup_key = f"{today}:{remark or sys_id}:{code}:{status}:{filled_shares}"
+        row = {
+            "recorded_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+            "trade_date": today,
+            "account_id": str(payload.get("account_id") or ""),
+            "order_sys_id": sys_id,
+            "order_remark": remark,
+            "code": code,
+            "side": str(payload.get("side") or "").upper(),
+            "target_shares": int(payload.get("target_shares") or 0),
+            "filled_shares": filled_shares,
+            "limit_price": float(payload.get("limit_price") or 0.0),
+            "retry_count": int(payload.get("retry_count") or 0),
+            "status": status,
+            "last_error": str(payload.get("last_error") or ""),
+            "dry_run": bool(payload.get("dry_run", True)),
+        }
+        with self._lock:
+            inserted = _append_jsonl_idempotent(self.base_dir / f"qmt_orders_{today}.jsonl", row, dedup_key)
+        return {"ok": True, "inserted": inserted, "dedup_key": dedup_key}
+
+    def handle_state_get(self, account_id: str = "") -> dict[str, Any]:
+        """向 QMT 返回非密配置 + 5 日锁状态 + 当日 OMS 断点（彻底绕开 QMT `rb` 禁读沙箱）。"""
+        with self._lock:
+            acct_doc = _read_json_optional(self.base_dir / "account_local.json") or {}
+            cfg_doc = _read_json_optional(self.base_dir / "qmt_runtime_config.json") or {}
+            resolved_acct = str(account_id or cfg_doc.get("account_id") or acct_doc.get("account_id") or "").strip()
+            acct_key = _safe_acct_key(resolved_acct)
+            lock_state = _read_json_optional(self.base_dir / f"etf_rebal_lock_{acct_key}.json") or {}
+            oms_state = _read_json_optional(self.base_dir / f"oms_state_{acct_key}.json") or {}
+            safe_cfg = {
+                "account_id": resolved_acct,
+                "exclude_588_etf": bool(cfg_doc.get("exclude_588_etf", False)),
+                "panic_mirror_mode": str(cfg_doc.get("panic_mirror_mode") or "DEFENSIVE_ONLY"),
+                "max_single_order_yuan": float(cfg_doc.get("max_single_order_yuan") or 120000.0),
+                "max_daily_orders": int(cfg_doc.get("max_daily_orders") or 20),
+                "hard_ma20_gate": bool(cfg_doc.get("hard_ma20_gate", True)),
+            }
+            return {
+                "ok": True,
+                "account_id": resolved_acct,
+                "lock_state": lock_state,
+                "oms_state": oms_state,
+                "runtime_config": safe_cfg,
+            }
+
+    def handle_state_post(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """原子写入 5 日锁或 OMS 状态（按 account_id 隔离持久化）。"""
+        acct = str(payload.get("account_id") or "").strip()
+        if not acct:
+            acct_doc = _read_json_optional(self.base_dir / "account_local.json") or {}
+            acct = str(acct_doc.get("account_id") or "").strip()
+        acct_key = _safe_acct_key(acct)
+        updated: list[str] = []
+        with self._lock:
+            if isinstance(payload.get("lock_state"), Mapping):
+                lock_doc = dict(payload["lock_state"])
+                lock_doc["saved_at"] = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
+                _atomic_write_json(self.base_dir / f"etf_rebal_lock_{acct_key}.json", lock_doc)
+                updated.append("lock_state")
+            if isinstance(payload.get("oms_state"), Mapping):
+                oms_doc = dict(payload["oms_state"])
+                oms_doc["saved_at"] = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
+                _atomic_write_json(self.base_dir / f"oms_state_{acct_key}.json", oms_doc)
+                updated.append("oms_state")
+        return {"ok": True, "account_id": acct, "updated": updated}
+
+    def handle_reconcile(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        """保存并核对 QMT 真实持仓与 AiStock 目标 ETF 代码一致性。"""
+        holdings_raw = payload.get("holdings") or {}
+        held_codes = sorted([str(k) for k, v in holdings_raw.items() if isinstance(v, Mapping) and int(v.get("volume") or 0) > 0])
+        target_codes = sorted([str(x) for x in (payload.get("target_codes") or []) if x])
+        missing = sorted([c for c in target_codes if c not in held_codes])
+        extra = sorted([c for c in held_codes if c not in target_codes])
+        doc = {
+            "updated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+            "account_id": str(payload.get("account_id") or ""),
+            "dry_run": bool(payload.get("dry_run", True)),
+            "balance": payload.get("balance"),
+            "available": payload.get("available"),
+            "held_codes": held_codes,
+            "target_codes": target_codes,
+            "missing_targets": missing,
+            "extra_holdings": extra,
+            "aligned": (len(missing) == 0 and len(extra) == 0),
+        }
+        with self._lock:
+            _atomic_write_json(self.base_dir / "qmt_reconcile_latest.json", doc)
+        return {"ok": True, **doc}
 
     def handle_fault_alert(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """双通道故障告警：微信（ilink_bridge）+ QQ 邮箱（qq_email）同步直达。"""
@@ -175,24 +295,27 @@ class QmtBridgeStateService(object):
         _atomic_write_json(cooldown_file, st)
         return {"ok": True, "skipped": False, "outcomes": outcomes}
 
-    def get_status(self) -> dict[str, Any]:
-        hb_path = self.base_dir / "qmt_heartbeat.json"
-        hb = None
-        if hb_path.is_file():
-            try:
-                hb = json.loads(hb_path.read_text(encoding="utf-8"))
-            except Exception:
-                hb = None
+    def get_status(self, account_id: str = "") -> dict[str, Any]:
+        hb = _read_json_optional(self.base_dir / "qmt_heartbeat.json")
+        reconcile = _read_json_optional(self.base_dir / "qmt_reconcile_latest.json")
         today = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
         fills_path = self.base_dir / f"qmt_fills_{today}.jsonl"
+        orders_path = self.base_dir / f"qmt_orders_{today}.jsonl"
         fills_count = 0
         if fills_path.is_file():
             fills_count = sum(1 for ln in fills_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+        orders_count = 0
+        if orders_path.is_file():
+            orders_count = sum(1 for ln in orders_path.read_text(encoding="utf-8").splitlines() if ln.strip())
+        state_snap = self.handle_state_get(account_id=account_id)
         return {
             "ok": True,
             "bridge_dir": str(self.base_dir),
             "heartbeat": hb,
             "today_fills_count": fills_count,
+            "today_orders_count": orders_count,
+            "reconcile": reconcile,
+            "lock_state": state_snap.get("lock_state"),
         }
 
 
@@ -210,13 +333,19 @@ def make_http_handler(service: QmtBridgeStateService):
             return
 
         def do_GET(self) -> None:  # noqa: N802
-            if self.path.split("?", 1)[0] == "/qmt/status":
-                self._send_json(200, service.get_status())
+            parsed = urlparse(self.path)
+            qs = parse_qs(parsed.query)
+            acct = (qs.get("account_id") or [""])[0]
+            if parsed.path == "/qmt/status":
+                self._send_json(200, service.get_status(account_id=acct))
+                return
+            if parsed.path == "/qmt/state":
+                self._send_json(200, service.handle_state_get(account_id=acct))
                 return
             self._send_json(404, {"ok": False, "error": "not_found"})
 
         def do_POST(self) -> None:  # noqa: N802
-            route = self.path.split("?", 1)[0]
+            route = urlparse(self.path).path
             length = int(self.headers.get("Content-Length") or "0")
             raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
@@ -231,6 +360,15 @@ def make_http_handler(service: QmtBridgeStateService):
             elif route == "/qmt/fill":
                 res = service.handle_fill(payload)
                 self._send_json(200 if res.get("ok") else 400, res)
+            elif route == "/qmt/order":
+                res = service.handle_order(payload)
+                self._send_json(200 if res.get("ok") else 400, res)
+            elif route == "/qmt/state":
+                res = service.handle_state_post(payload)
+                self._send_json(200, res)
+            elif route == "/qmt/reconcile":
+                res = service.handle_reconcile(payload)
+                self._send_json(200, res)
             elif route == "/qmt/alert/fault":
                 res = service.handle_fault_alert(payload)
                 self._send_json(200, res)
