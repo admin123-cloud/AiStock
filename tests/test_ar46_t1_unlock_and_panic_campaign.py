@@ -277,3 +277,184 @@ def test_panic_campaign_breadth_and_time_stop(tmp_path: Path):
     )
     assert st_t["held_days"] == 5
     assert st_t["exit_signals"]["600801"]["action"] == "EXIT_TIME_STOP"
+
+
+def test_panic_campaign_a0_15m_close_blocks_call_auction_and_unclosed_spikes(tmp_path: Path):
+    """复现 2026-11-30 301697 案例：验证严格对齐 A0 15m 收盘确认。"""
+    # 故意种入已被 09:17:02 集合竞价虚高污染的旧峰值 29.0
+    save_active_panic_campaign(
+        {
+            "schema": "ar46_panic_campaign/1",
+            "account_id": "acct1",
+            "status": "active",
+            "entry_date": "2026-11-26",
+            "max_hold_trading_days": 5,
+            "cooldown_trading_days": 6,
+            "positions": {
+                "301697": {
+                    "code": "301697",
+                    "name": "贝特利",
+                    "entry_price": 26.043,
+                    "shares": 400,
+                    "peak_price": 29.0,
+                    "peak_updated_at": "2026-11-30 09:17:02",
+                    "screening_violation": False,
+                    "status": "open",
+                },
+            },
+        },
+        base_dir=tmp_path,
+    )
+    holdings = [{"code": "301697", "name": "贝特利", "shares": 400, "current_price": 27.67, "cost_price": 26.043}]
+
+    # 1. 回退模式（无 15m K 线）：09:17 集合竞价 & 09:38 早盘未闭合均不得刷新峰值或触发卖出
+    st_pre = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"301697": 30.50},
+        breadth_pct=12.0,
+        now_bj=datetime(2026, 11, 30, 9, 17, 2, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=True,
+    )
+    assert st_pre["positions"]["301697"]["peak_price"] == 29.0
+    assert st_pre["positions"]["301697"]["action"] == "HOLD_BTIER"
+
+    st_am = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"301697": 24.00},  # 即使盘中瞬时大跌，未到 15m 闭合整点也不得触发
+        breadth_pct=12.0,
+        now_bj=datetime(2026, 11, 30, 9, 38, 0, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=False,
+    )
+    assert st_am["positions"]["301697"]["action"] == "HOLD_BTIER"
+    assert st_am["positions"]["301697"]["confirm_source"] == "pending_15m_close"
+
+    # 2. 真实 15m K 线模式：自动丢弃 T0 盘前高点与未闭合 bar，自愈清除 29.0 集合竞价污染
+    bars_15m = {
+        "301697": [
+            {"datetime": "2026-11-26 09:45", "close": 29.99},  # T0 入场前高点：必须忽略
+            {"datetime": "2026-11-26 15:00", "close": 25.95},  # T0 收盘
+            {"datetime": "2026-11-27 14:45", "close": 28.24},  # T+1 15m 峰值
+            {"datetime": "2026-11-27 15:00", "close": 28.19},
+            {"datetime": "2026-11-30 09:45", "close": 27.44},
+            {"datetime": "2026-11-30 10:00", "close": 28.49},
+            {"datetime": "2026-11-30 10:15", "close": 28.41},
+            {"datetime": "2026-11-30 10:30", "close": 26.90},  # 10:20 时未闭合，10:30 闭合破 -3.5%
+        ]
+    }
+
+    # 2a. 09:40：尚未闭合 09:45 bar，峰值自愈为 28.24，确认价为前日 15:00 (28.19)，绝不误卖
+    st_0940 = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"301697": 27.67},
+        breadth_pct=12.0,
+        now_bj=datetime(2026, 11, 30, 9, 40, 0, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=True,
+        bars_15m_by_code=bars_15m,
+    )
+    p0940 = st_0940["positions"]["301697"]
+    assert p0940["peak_price"] == 28.24
+    assert p0940["confirm_price"] == 28.19
+    assert p0940["confirm_bar_dt"] == "2026-11-27 15:00"
+    assert p0940["action"] == "HOLD_BTIER"
+
+    # 2b. 09:45：首根 15m 闭合在 27.44（相对 28.24 仅回撤 -2.83% > -3.5%），继续持有
+    st_0945 = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"301697": 27.44},
+        breadth_pct=12.0,
+        now_bj=datetime(2026, 11, 30, 9, 45, 0, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=False,
+        bars_15m_by_code=bars_15m,
+    )
+    assert st_0945["positions"]["301697"]["confirm_price"] == 27.44
+    assert st_0945["positions"]["301697"]["action"] == "HOLD_BTIER"
+
+    # 2c. 10:20：10:00 收 28.49 刷新峰值，10:15 收 28.41；未闭合的 10:30(26.90) 被过滤，不提前触发
+    st_1020 = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"301697": 26.90},
+        breadth_pct=12.0,
+        now_bj=datetime(2026, 11, 30, 10, 20, 0, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=True,
+        bars_15m_by_code=bars_15m,
+    )
+    p1020 = st_1020["positions"]["301697"]
+    assert p1020["peak_price"] == 28.49
+    assert p1020["confirm_price"] == 28.41
+    assert p1020["confirm_bar_dt"] == "2026-11-30 10:15"
+    assert p1020["action"] == "HOLD_BTIER"
+
+    # 2d. 10:30：10:30 15m bar 正式闭合于 26.90（回撤 -5.58% <= -3.5%），立刻触发追踪止盈卖出
+    st_1030 = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"301697": 26.90},
+        breadth_pct=12.0,
+        now_bj=datetime(2026, 11, 30, 10, 30, 0, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=False,
+        bars_15m_by_code=bars_15m,
+    )
+    p1030 = st_1030["positions"]["301697"]
+    assert p1030["action"] == "EXIT_TRAILING_STOP"
+    assert p1030["bypass_floor_guard"] is True
+    assert "15m 收盘(2026-11-30 10:30)" in p1030["exit_reason"]
+
+
+def test_panic_campaign_a0_15m_hard_stop_and_cache_slot_rollover(tmp_path: Path):
+    """验证 -6% 硬止损同样严格走 15m 收盘确认，且 15m 缓存跨整点自动刷新。"""
+    from services.g3 import panic_campaign as pc
+
+    _seed_campaign(tmp_path)
+    holdings = [{"code": "600801", "name": "华新建材", "shares": 400, "current_price": 25.0, "cost_price": 27.188}]
+    bars = {
+        "600801": [
+            {"datetime": "2026-11-26 15:00", "close": 27.20},
+            {"datetime": "2026-11-27 09:45", "close": 26.50},
+            {"datetime": "2026-11-27 10:00", "close": 25.40},  # -6.58% <= -6.0%
+        ]
+    }
+    # 09:55 时 10:00 尚未闭合，即使实时价已跌破 -6%，也不抢跑触发硬止损
+    st_955 = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"600801": 25.0},
+        breadth_pct=10.0,
+        now_bj=datetime(2026, 11, 27, 9, 55, 0, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=False,
+        bars_15m_by_code=bars,
+    )
+    assert st_955["positions"]["600801"]["action"] == "HOLD_BTIER"
+
+    # 10:00 闭合后立即触发 -6% 硬止损
+    st_1000 = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"600801": 25.40},
+        breadth_pct=10.0,
+        now_bj=datetime(2026, 11, 27, 10, 0, 0, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=False,
+        bars_15m_by_code=bars,
+    )
+    assert st_1000["positions"]["600801"]["action"] == "EXIT_HARD_STOP"
+    assert st_1000["positions"]["600801"]["bypass_floor_guard"] is True
+
+    # 验证跨 15m 整点槽位自动刷新缓存（10:14:50 -> 10:15:01）
+    pc._M15_CACHE.clear()
+    calls = {"n": 0}
+
+    def _fake_fetch(code: str, period: str, count: int):
+        calls["n"] += 1
+        return {"rows": [{"datetime": "2026-11-30 10:15", "close": 28.41}]}
+
+    with patch("utils.market_sources.tencent_kline.fetch_minute_kline", side_effect=_fake_fetch):
+        pc.fetch_panic_15m_bars(["301697"], now_bj=datetime(2026, 11, 30, 10, 14, 50, tzinfo=BJ_TZ))
+        pc.fetch_panic_15m_bars(["301697"], now_bj=datetime(2026, 11, 30, 10, 14, 55, tzinfo=BJ_TZ))
+        assert calls["n"] == 1  # 同槽位 30s 内命中缓存
+        pc.fetch_panic_15m_bars(["301697"], now_bj=datetime(2026, 11, 30, 10, 15, 1, tzinfo=BJ_TZ))
+        assert calls["n"] == 2  # 跨 10:15 整点立即刷新
+    pc._M15_CACHE.clear()

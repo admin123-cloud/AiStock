@@ -623,6 +623,7 @@ def run_acct1_advisor(
         accounts_overview=eff_overview,
         panic_campaign_dir=_advisor_dir(base_dir),
         now_bj=now,
+        fetch_panic_15m=(base_dir is None),
     )
     acct = plan["account"]
     is_offensive = bool(plan.get("is_offensive"))

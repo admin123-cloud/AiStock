@@ -357,6 +357,7 @@ def compile_ar3_rebalance_plan(
     base_dir: Optional[Path] = None,
     panic_campaign_dir: Optional[Path] = None,
     now_bj: Optional[datetime] = None,
+    fetch_panic_15m: Optional[bool] = None,
 ) -> dict[str, Any]:
     """编译唯一权威「AR3 v3.0 今日精确买卖调仓单（主力单账号 ct1曾）」。"""
     now = now_bj or datetime.now(BJ_TZ)
@@ -480,12 +481,31 @@ def compile_ar3_rebalance_plan(
         panic_campaign_dir is not None or accounts_overview is None
     ):
         try:
-            from services.g3.panic_campaign import evaluate_panic_campaign_state
+            from services.g3.panic_campaign import (
+                evaluate_panic_campaign_state,
+                fetch_panic_15m_bars,
+                load_active_panic_campaign,
+            )
 
             holding_px_map = {
                 c6: float((holding_live_quotes.get(c6) or {}).get("price") or h["current_price"] or 0.0)
                 for c6, h in holdings_by_code.items()
             }
+            bars_15m_map = None
+            should_fetch_15m = (accounts_overview is None) if fetch_panic_15m is None else bool(fetch_panic_15m)
+            if should_fetch_15m:
+                # 生产实盘统一拉取活跃冰点持仓的真实 15m 已闭合 K 线（严格对齐回测基线 A0_Orig_15mClose）；
+                # 隔离单测传入模拟 accounts_overview 或显式 fetch_panic_15m=False 时不访问外网。
+                camp_doc = load_active_panic_campaign(base_dir=panic_campaign_dir)
+                camp_pos = (camp_doc or {}).get("positions") if isinstance(camp_doc, Mapping) else None
+                if isinstance(camp_pos, Mapping) and camp_pos:
+                    held_camp_codes = [
+                        str(rc).split(".")[0].strip().zfill(6)
+                        for rc in camp_pos.keys()
+                        if str(rc).split(".")[0].strip().zfill(6) in holdings_by_code
+                    ]
+                    if held_camp_codes:
+                        bars_15m_map = fetch_panic_15m_bars(held_camp_codes, now_bj=now)
             panic_campaign = evaluate_panic_campaign_state(
                 holdings=acct["holdings"],
                 live_prices=holding_px_map,
@@ -494,6 +514,7 @@ def compile_ar3_rebalance_plan(
                 account_id=acct["account_id"],
                 base_dir=panic_campaign_dir,
                 persist_updates=bool(persist),
+                bars_15m_by_code=bars_15m_map,
             )
         except Exception:
             pass
@@ -1316,7 +1337,7 @@ def compile_ar3_rebalance_plan(
         if p_pos is not None:
             strategy_role = f"AR4.8 冰点白盒真龙 · T+{p_pos['held_days']}/{p_pos['max_hold_days']}"
             exit_deadline = str(p_pos.get("exit_deadline_date") or "") or None
-            exit_rule_summary = f"宽度≥38%次日清 · 破-6%硬止损 / +5%后-3.5%追踪 · 最晚 {exit_deadline or 'T+5'} 14:40"
+            exit_rule_summary = f"宽度≥38%次日清 · 15m收盘破-6%硬止损 / +5%后-3.5%追踪 · 最晚 {exit_deadline or 'T+5'} 14:40"
         elif h["is_etf"] and c6 in frozen_etf_weights:
             strategy_role = "AR4.8 防守避险底仓 · 锁仓"
             exit_deadline = etf_lock_next_date
