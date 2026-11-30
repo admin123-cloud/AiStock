@@ -2642,26 +2642,44 @@ def serve(
             bridge_now = res.get("bridge") if isinstance(res.get("bridge"), dict) else {}
             logger.info("[broker_sync_%s] 已触发双账号只读同步: status=%s req=%s", stage, res.get("status"), req_id)
 
-            # 轮询最多 90 秒等待宿主机桌面桥回执；若离线/需人工重登(need_manual_panel_login)/超时，立即推微信告警
+            # 轮询最多 300 秒等待宿主机桌面桥回执（覆盖 wait_idle_after_bootstrap=180s 键鼠礼让 + 双账号读取）；
+            # 若桥接持续离线 / 需人工重登(need_manual_panel_login) / 真失败 / 超过 300s 仍未刷新快照，才推双通道告警
             fail_reason = ""
             if not bridge_now.get("online", True):
                 fail_reason = "宿主机同花顺桌面桥离线（bridge_offline）"
             elif req_id:
                 done_rec = None
-                for _ in range(18):
+                offline_streak = 0
+                poll_timeout_sec = 300
+                poll_steps = poll_timeout_sec // 5
+                for _ in range(poll_steps):
                     time.sleep(5)
                     try:
                         with opener.open(_urlreq.Request(f"{base}/api/accounts/overview", method="GET"), timeout=15) as r2:
                             ov2 = json.loads(r2.read().decode("utf-8"))
-                        lc = (ov2.get("bridge") or {}).get("latest_completed") or {}
+                        br2 = ov2.get("bridge") or {}
+                        lc = br2.get("latest_completed") or {}
                         if str(lc.get("request_id") or "") == req_id:
                             done_rec = lc
                             break
+                        # 若同阶段已有更新的成功快照（例如用户同时手动点过「同步实盘」覆盖了 latest_completed），直接视为已对齐
+                        if br2.get("state") == "idle" and str(lc.get("status") or "") == "ok":
+                            lc_fin = str(lc.get("finished_at") or "")
+                            if lc_fin and lc_fin >= now_bj.strftime("%Y-%m-%dT%H:%M"):
+                                done_rec = lc
+                                break
+                        if not br2.get("online", True):
+                            offline_streak += 1
+                            if offline_streak >= 3:
+                                fail_reason = "宿主机同花顺桌面桥在等待期间离线（bridge_offline）"
+                                break
+                        else:
+                            offline_streak = 0
                     except Exception:
                         continue
-                if done_rec is None:
-                    fail_reason = f"同步指令 {req_id} 超过 90 秒未完成（可能同花顺未打开或正处于人工键鼠活跃窗口）"
-                else:
+                if done_rec is None and not fail_reason:
+                    fail_reason = f"同步指令 {req_id} 超过 {poll_timeout_sec} 秒未完成（可能同花顺未打开或长时间处于人工键鼠活跃窗口）"
+                elif done_rec is not None:
                     st_done = str(done_rec.get("status") or "")
                     rc_done = done_rec.get("rc")
                     if st_done == "need_manual_panel_login":
