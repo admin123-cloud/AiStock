@@ -24,7 +24,8 @@ from typing import Any, Mapping, Optional
 from utils.common.paths import runtime_path
 
 BJ_TZ = timezone(timedelta(hours=8))
-DEFAULT_MAX_DEVIATION_PCT = 0.5
+DEFAULT_MAX_DEVIATION_PCT = 3.0  # 人工确认预填（prefill_only）防乌龙指硬上限 3.0%（避免创业板/止损单被 0.5% 瞬时跳价误拦截）
+SOFT_WARN_DEVIATION_PCT = 1.5   # 偏离 1.5%~3.0% 放行预填并附盘口核对软提示
 DEFAULT_MAX_ORDER_AMOUNT = 25000.0
 NO_NEW_POS_AFTER = dtime(14, 48, 0)
 
@@ -89,9 +90,13 @@ def evaluate_and_build_prefill_draft(
 
     cfg = _load_l2_risk_config(tracker_dir)
     gb = cfg.get("global_breakers") if isinstance(cfg.get("global_breakers"), Mapping) else {}
-    max_dev_pct = float(gb.get("price_deviation_pct") or DEFAULT_MAX_DEVIATION_PCT)
+    max_dev_pct = float(
+        gb.get("prefill_price_deviation_pct")
+        or gb.get("price_deviation_pct")
+        or DEFAULT_MAX_DEVIATION_PCT
+    )
     if max_dev_pct < 0.1:
-        # 兼容小数口径如 0.005 -> 0.5%
+        # 兼容小数口径如 0.03 -> 3.0%
         max_dev_pct = round(max_dev_pct * 100.0, 3)
 
     # 解析账号级单笔金额上限
@@ -197,18 +202,31 @@ def evaluate_and_build_prefill_draft(
             else f"可用现金不足：¥{available_cash:,.2f} < 预计金额 ¥{order_amount:,.2f}",
         )
 
-    # 5. 现价偏离校验（0.5%）
+    # 5. 现价偏离校验（人工预填默认 3.0% 硬防乌龙指，1.5%~3.0% 放行并软提示）
     if live_price is not None and live_price > 0 and price > 0:
         dev_pct = abs(price - live_price) / live_price * 100.0
-        _add(
-            "price_deviation",
-            dev_pct <= max_dev_pct,
-            f"委托价偏离现价 {dev_pct:.2f}% ≤ {max_dev_pct:.2f}%"
-            if dev_pct <= max_dev_pct
-            else f"价格偏离超限：委托 {price:.2f} vs 现价 {live_price:.2f}（偏离 {dev_pct:.2f}% > {max_dev_pct:.2f}%）",
-        )
+        if dev_pct > max_dev_pct:
+            _add(
+                "price_deviation",
+                False,
+                f"价格偏离超限：委托 {price:.2f} vs 现价 {live_price:.2f}（偏离 {dev_pct:.2f}% > {max_dev_pct:.2f}%）",
+                hard=True,
+            )
+        elif dev_pct > SOFT_WARN_DEVIATION_PCT:
+            _add(
+                "price_deviation",
+                False,
+                f"委托价偏离现价 {dev_pct:.2f}%（委托 {price:.2f} vs 现价 {live_price:.2f}，≤ {max_dev_pct:.2f}% 已放行预填，请在同花顺核对盘口）",
+                hard=False,
+            )
+        else:
+            _add(
+                "price_deviation",
+                True,
+                f"委托价偏离现价 {dev_pct:.2f}% ≤ {max_dev_pct:.2f}%",
+            )
     else:
-        _add("price_deviation", False, "缺少实时参考现价，无法校验 0.5% 价格偏离（人工核对盘口）", hard=False)
+        _add("price_deviation", False, f"缺少实时参考现价，无法校验 {max_dev_pct:.1f}% 价格偏离（人工核对盘口）", hard=False)
 
     # 6. 交易时段与 14:30 禁开新仓
     cur_t = now.time()

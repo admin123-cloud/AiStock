@@ -137,14 +137,14 @@ def test_l2_prefill_blocks_defensive_rebalance_buy_and_after_1430(tmp_path: Path
         available_shares=3000,
         available_cash=20000.0,
         market_gate={"regime": "defensive", "regime_label": "防守模式", "allow_new_mainwave": False},
-        now_bj=datetime(2026, 11, 20, 14, 35, 0, tzinfo=BJ_TZ),
+        now_bj=datetime(2026, 11, 20, 14, 49, 0, tzinfo=BJ_TZ),
         tracker_dir=tmp_path / "no_cfg",
         draft_dir=tmp_path / "drafts",
     )
     assert res["approved"] is False
     assert res["execution_mode"] == "human_confirm_only"
     assert any("大盘总闸门拦截" in b for b in res["blockers"])
-    assert any("14:30" in b for b in res["blockers"])
+    assert any("14:48" in b for b in res["blockers"])
 
 
 def test_l2_prefill_approves_valid_rebalance_sell_and_persists_draft(tmp_path: Path):
@@ -167,3 +167,68 @@ def test_l2_prefill_approves_valid_rebalance_sell_and_persists_draft(tmp_path: P
     assert res["approved"] is True
     assert res["blockers"] == []
     assert (draft_dir / "20261120.jsonl").exists()
+
+
+def test_l2_prefill_price_deviation_tolerates_chinext_sell_and_blocks_fat_finger(tmp_path: Path):
+    """人工预填单应允许 1.11% 创业板止盈跳价，1.5%~3.0% 仅软提醒，>3.0% 硬拦截乌龙指。"""
+    now = datetime(2026, 11, 30, 9, 38, 0, tzinfo=BJ_TZ)
+    gate = {"regime": "defensive", "regime_label": "防守模式", "allow_new_mainwave": False}
+
+    # 1.11% 偏离（27.72 vs 28.03）：直接通过
+    ok_res = evaluate_and_build_prefill_draft(
+        code="301697",
+        name="贝特利",
+        side="SELL",
+        price=27.72,
+        shares=400,
+        order_type="base_rebalance",
+        live_price=28.03,
+        total_shares=400,
+        available_shares=400,
+        market_gate=gate,
+        now_bj=now,
+        tracker_dir=tmp_path / "no_cfg",
+        draft_dir=tmp_path / "drafts",
+    )
+    assert ok_res["approved"] is True
+    assert ok_res["blockers"] == []
+    assert ok_res["warnings"] == []
+
+    # 2.0% 偏离：放行预填 + 软提示
+    warn_res = evaluate_and_build_prefill_draft(
+        code="301697",
+        name="贝特利",
+        side="SELL",
+        price=27.44,
+        shares=400,
+        order_type="base_rebalance",
+        live_price=28.00,
+        total_shares=400,
+        available_shares=400,
+        market_gate=gate,
+        now_bj=now,
+        tracker_dir=tmp_path / "no_cfg",
+        draft_dir=tmp_path / "drafts",
+    )
+    assert warn_res["approved"] is True
+    assert warn_res["blockers"] == []
+    assert any("已放行预填" in w for w in warn_res["warnings"])
+
+    # 5.0% 偏离：硬拦截乌龙指
+    block_res = evaluate_and_build_prefill_draft(
+        code="301697",
+        name="贝特利",
+        side="SELL",
+        price=26.60,
+        shares=400,
+        order_type="base_rebalance",
+        live_price=28.00,
+        total_shares=400,
+        available_shares=400,
+        market_gate=gate,
+        now_bj=now,
+        tracker_dir=tmp_path / "no_cfg",
+        draft_dir=tmp_path / "drafts",
+    )
+    assert block_res["approved"] is False
+    assert any("价格偏离超限" in b for b in block_res["blockers"])
