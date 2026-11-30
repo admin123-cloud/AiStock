@@ -69,6 +69,23 @@ _LAST_RUN_EPOCH = 0.0
 _WECHAT_PING_SENT = False
 
 
+def _resolve_account_id():
+    env_acc = str(os.environ.get("QMT_ACCOUNT_ID", "") or "").strip()
+    if env_acc and env_acc != "YOUR_QMT_ACCOUNT_ID":
+        return env_acc
+    local_cfg = os.path.join(BRIDGE_DIR, "account_local.json")
+    if os.path.isfile(local_cfg):
+        try:
+            with open(local_cfg, "rb") as fh:
+                doc = json.loads(fh.read().decode("utf-8", errors="replace"))
+            file_acc = str((doc or {}).get("account_id") or "").strip()
+            if file_acc and file_acc != "YOUR_QMT_ACCOUNT_ID":
+                return file_acc
+        except Exception:
+            pass
+    return ACCOUNT_ID
+
+
 def _now_str():
     return datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
@@ -167,10 +184,15 @@ def _probe_environment():
 
 
 def _probe_file_io(probe_payload):
+    """分别探测本地原子写入与回读权限（QMT 沙箱可能放行 wb 写入但拦截 rb 读取）。"""
+    target_path = os.path.join(BRIDGE_DIR, "stage1_probe.json")
+    write_ok = False
+    read_ok = False
+    write_err = ""
+    read_err = ""
     try:
         if not os.path.isdir(BRIDGE_DIR):
             os.makedirs(BRIDGE_DIR)
-        target_path = os.path.join(BRIDGE_DIR, "stage1_probe.json")
         tmp_path = target_path + ".tmp"
         raw = json.dumps(probe_payload, ensure_ascii=False, indent=2)
         with open(tmp_path, "wb") as fh:
@@ -181,13 +203,24 @@ def _probe_file_io(probe_payload):
             if os.path.exists(target_path):
                 os.remove(target_path)
             os.rename(tmp_path, target_path)
-        with open(target_path, "rb") as fh:
-            read_back = json.loads(fh.read().decode("utf-8"))
-        _log("[PROBE_FILE_IO] PASS -> %s (ts=%s)" % (target_path, read_back.get("updated_at")))
-        return True, target_path
+        write_ok = True
+        _log("[PROBE_FILE_IO_WRITE] PASS -> %s" % target_path)
     except Exception as exc:
-        _log("[PROBE_FILE_IO] BLOCKED_OR_FAIL -> %s: %s（已自动降级为纯内存干跑）" % (type(exc).__name__, exc))
-        return False, str(exc)
+        write_err = "%s: %s" % (type(exc).__name__, exc)
+        _log("[PROBE_FILE_IO_WRITE] BLOCKED_OR_FAIL -> %s" % write_err)
+
+    if write_ok:
+        try:
+            with open(target_path, "rb") as fh:
+                read_back = json.loads(fh.read().decode("utf-8"))
+            read_ok = True
+            _log("[PROBE_FILE_IO_READ] PASS -> ts=%s" % read_back.get("updated_at"))
+        except Exception as exc:
+            read_err = "%s: %s" % (type(exc).__name__, exc)
+            _log("[PROBE_FILE_IO_READ] BLOCKED_OR_FAIL -> %s（写入可用但回读受限，建议双向配置改走 HTTP）" % read_err)
+
+    detail = target_path if (write_ok and read_ok) else ("write_ok=%s read_ok=%s err=%s" % (write_ok, read_ok, write_err or read_err))
+    return write_ok, read_ok, detail
 
 
 def _probe_http_services():
@@ -488,6 +521,8 @@ def _dryrun_passorder_guard(order_dict):
 
 
 def run_stage1_probe_and_dryrun(ContextInfo, trigger_source="manual"):
+    global ACCOUNT_ID
+    ACCOUNT_ID = _resolve_account_id()
     if (not DRY_RUN) or STAGE1_ALLOW_PASSORDER:
         raise RuntimeError("安全护栏触发：阶段一脚本禁止修改 DRY_RUN / STAGE1_ALLOW_PASSORDER")
 
@@ -554,16 +589,20 @@ def run_stage1_probe_and_dryrun(ContextInfo, trigger_source="manual"):
         "real_plan": real_plan,
         "sim_plan": sim_plan,
     }
-    file_io_ok, file_io_detail = _probe_file_io(probe_doc)
-    probe_doc["file_io_ok"] = file_io_ok
+    file_write_ok, file_read_ok, file_io_detail = _probe_file_io(probe_doc)
+    probe_doc["file_io_ok"] = file_write_ok and file_read_ok
+    probe_doc["file_write_ok"] = file_write_ok
+    probe_doc["file_read_ok"] = file_read_ok
     probe_doc["file_io_detail"] = file_io_detail
-    _log("=== 阶段一自检结束 (http_3000=%s | http_8789=%s | file_io=%s | DRY_RUN=True) ===" % (
-        probe_doc["http_3000_ok"], probe_doc["http_8789_ok"], file_io_ok
+    _log("=== 阶段一自检结束 (http_3000=%s | http_8789=%s | file_write=%s | file_read=%s | DRY_RUN=True) ===" % (
+        probe_doc["http_3000_ok"], probe_doc["http_8789_ok"], file_write_ok, file_read_ok
     ))
     return probe_doc
 
 
 def init(ContextInfo):
+    global ACCOUNT_ID
+    ACCOUNT_ID = _resolve_account_id()
     if hasattr(ContextInfo, "set_account"):
         try:
             ContextInfo.set_account(ACCOUNT_ID)
