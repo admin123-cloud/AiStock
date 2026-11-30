@@ -424,9 +424,12 @@ export default function AR3ExecutionOrderCard({
               <TableHead>
                 <TableRow>
                   <TableHeader>标的</TableHeader>
-                  <TableHeader>实盘持仓 / 盈亏</TableHeader>
-                  <TableHeader>策略目标 / 差额</TableHeader>
-                  <TableHeader>AI 10分钟动态判定 & 价格红线</TableHeader>
+                  <TableHeader>现价 / 成本</TableHeader>
+                  <TableHeader>持仓 / 盈亏</TableHeader>
+                  <TableHeader>目标 / 状态</TableHeader>
+                  <TableHeader>策略角色</TableHeader>
+                  <TableHeader>硬止损 / MA20</TableHeader>
+                  <TableHeader>止盈 / 动态止盈</TableHeader>
                   <TableHeader className="text-right">交易操作</TableHeader>
                 </TableRow>
               </TableHead>
@@ -436,6 +439,7 @@ export default function AR3ExecutionOrderCard({
                   const draft = getRowDraft(rowKey, row.action_shares, row.action_price)
                   const isAligned = row.alignment === 'aligned'
                   const isUnexpected = row.alignment === 'unexpected'
+                  const shortDeadline = row.exit_deadline_date ? row.exit_deadline_date.slice(5) : null
                   return (
                     <TableRow
                       key={row.code}
@@ -447,19 +451,30 @@ export default function AR3ExecutionOrderCard({
                             : undefined
                       }
                     >
+                      {/* 列1：标的 */}
                       <TableCell className="whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <span className="text-base font-bold text-white">{row.name}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-sm font-bold text-white">{row.name}</span>
                           <span className="font-mono text-xs text-zinc-400">{row.code}</span>
                           <Badge color={isUnexpected ? 'red' : isAligned ? 'emerald' : 'blue'}>
                             {isUnexpected ? '预期外' : isAligned ? '预期内' : row.alignment === 'overweight' ? '超配' : '欠配'}
                           </Badge>
                         </div>
-                        <div className="mt-0.5 font-mono text-xs text-zinc-400">
-                          现价 {fmtPx(row.current_price, row.is_etf)}
+                        <div className="mt-1 font-mono text-xs text-zinc-400">
+                          {row.shares}股（可用 {row.available_shares}
+                          {row.t1_inferred_unlocked ? '·解冻' : ''}）
+                        </div>
+                      </TableCell>
+
+                      {/* 列2：现价 / 成本 */}
+                      <TableCell className="whitespace-nowrap font-mono">
+                        <div className="flex items-baseline gap-1.5">
+                          <span className="text-sm font-semibold text-white">
+                            {fmtPx(row.current_price, row.is_etf)}
+                          </span>
                           {row.day_change_pct != null && (
                             <span
-                              className={`ml-1.5 font-semibold ${
+                              className={`text-xs font-semibold ${
                                 row.day_change_pct > 0
                                   ? 'text-rose-300'
                                   : row.day_change_pct < 0
@@ -467,26 +482,23 @@ export default function AR3ExecutionOrderCard({
                                     : 'text-zinc-400'
                               }`}
                             >
-                              日{row.day_change_pct >= 0 ? '+' : ''}
+                              {row.day_change_pct >= 0 ? '+' : ''}
                               {row.day_change_pct.toFixed(2)}%
                             </span>
                           )}
-                          {row.cost_price != null && row.cost_price > 0 && (
-                            <span className="ml-1.5 text-zinc-500">· 成本 {fmtPx(row.cost_price, row.is_etf)}</span>
-                          )}
                         </div>
-                        <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                          {row.shares}股（可用 {row.available_shares}股
-                          {row.t1_inferred_unlocked ? '·跨日解冻' : ''}）
+                        <div className="mt-1 text-xs text-zinc-400">
+                          成本 {row.cost_price != null && row.cost_price > 0 ? fmtPx(row.cost_price, row.is_etf) : '—'}
                         </div>
                       </TableCell>
 
+                      {/* 列3：持仓 / 盈亏 */}
                       <TableCell className="whitespace-nowrap font-mono">
                         <div className="text-sm font-semibold text-white">
                           {row.actual_weight_pct.toFixed(1)}% · {fmtYuan(row.market_value)}
                         </div>
                         <div
-                          className={`mt-0.5 text-xs ${
+                          className={`mt-1 text-xs font-medium ${
                             row.profit_pct == null
                               ? 'text-zinc-400'
                               : row.profit_pct >= 0
@@ -494,21 +506,22 @@ export default function AR3ExecutionOrderCard({
                                 : 'text-emerald-300'
                           }`}
                         >
-                          浮盈 {row.profit_pct != null ? `${row.profit_pct >= 0 ? '+' : ''}${row.profit_pct.toFixed(2)}%` : '—'}
+                          {row.profit_pct != null ? `${row.profit_pct >= 0 ? '+' : ''}${row.profit_pct.toFixed(2)}%` : '—'}
                           {row.profit_yuan != null && (
-                            <span className="ml-1.5 opacity-90">
+                            <span className="ml-1.5">
                               ({row.profit_yuan >= 0 ? '+' : '-'}¥{Math.abs(Math.round(row.profit_yuan)).toLocaleString()})
                             </span>
                           )}
                         </div>
                       </TableCell>
 
+                      {/* 列4：目标 / 状态 */}
                       <TableCell className="whitespace-nowrap font-mono">
                         <div className="text-sm text-zinc-200">
                           目标 <b>{row.target_weight_pct.toFixed(1)}%</b>
                         </div>
                         <div
-                          className={`mt-0.5 text-xs font-semibold ${
+                          className={`mt-1 text-xs font-semibold ${
                             isAligned
                               ? 'text-emerald-300'
                               : row.weight_diff_pct > 0
@@ -524,100 +537,125 @@ export default function AR3ExecutionOrderCard({
                         </div>
                       </TableCell>
 
-                      <TableCell className="min-w-[340px] max-w-xl whitespace-normal">
-                        <div className="flex flex-wrap items-center gap-1.5">
+                      {/* 列5：策略角色 */}
+                      <TableCell className="whitespace-nowrap">
+                        <div className="flex items-center gap-1.5">
                           <Badge color={toneToBadge(row.ai_status_tone)}>{row.ai_status_label}</Badge>
-                          {row.strategy_role && (
-                            <span className="rounded border border-zinc-700/80 bg-zinc-900/90 px-1.5 py-0.5 text-[11px] text-zinc-300">
-                              {row.strategy_role}
-                            </span>
-                          )}
-                          {row.live_10m_triggered && <Badge color="amber">10m 实时信号</Badge>}
+                          {row.live_10m_triggered && <Badge color="amber">10m</Badge>}
                         </div>
+                        <div className="mt-1 text-xs text-zinc-400">
+                          {row.can_execute || !isAligned ? (
+                            <span className="block max-w-[220px] truncate text-amber-200" title={row.ai_status_detail}>
+                              {row.ai_status_detail}
+                            </span>
+                          ) : row.is_etf ? (
+                            shortDeadline ? `AR4.8 锁仓至 ${shortDeadline}` : 'AR4.8 跨资产防守'
+                          ) : (
+                            shortDeadline ? `AR4.8 冰点白盒 · 截止 ${shortDeadline}` : (row.strategy_role || 'AR4.8 目标持仓')
+                          )}
+                        </div>
+                      </TableCell>
 
-                        {/* 结构化风控价位矩阵：硬止损 / 动态追踪止盈 / MA20 趋势线 */}
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                          {!row.is_etf && row.stop_loss_price != null && (
-                            <span
-                              className={`rounded border px-1.5 py-0.5 ${
+                      {/* 列6：硬止损 / MA20 */}
+                      <TableCell className="whitespace-nowrap font-mono">
+                        {row.is_etf ? (
+                          row.ma20_price != null ? (
+                            <>
+                              <div className="text-sm font-semibold text-zinc-100">
+                                MA20 {fmtPx(row.ma20_price, true)}
+                              </div>
+                              <div
+                                className={`mt-1 text-xs font-medium ${
+                                  row.ma20_dist_pct != null && row.ma20_dist_pct >= 0
+                                    ? 'text-emerald-300'
+                                    : 'text-amber-300'
+                                }`}
+                              >
+                                {row.ma20_dist_pct != null
+                                  ? `${row.ma20_dist_pct >= 0 ? '站上 +' : '低于 '}${row.ma20_dist_pct.toFixed(2)}%`
+                                  : '趋势参考'}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-xs text-zinc-500">—</span>
+                          )
+                        ) : row.stop_loss_price != null ? (
+                          <>
+                            <div
+                              className={`text-sm font-semibold ${
                                 row.stop_loss_dist_pct != null && row.stop_loss_dist_pct >= -2.0
-                                  ? 'border-red-500/60 bg-red-950/50 text-red-200'
-                                  : 'border-zinc-700/80 bg-zinc-900/70 text-zinc-300'
+                                  ? 'text-red-300'
+                                  : 'text-zinc-100'
                               }`}
                             >
-                              硬止损 {fmtPx(row.stop_loss_price, false)}
-                              {row.stop_loss_dist_pct != null && (
-                                <span className="ml-1 opacity-80">
-                                  ({row.stop_loss_dist_pct >= 0 ? '已破 ' : '距 '}
-                                  {row.stop_loss_dist_pct >= 0 ? '+' : ''}
-                                  {row.stop_loss_dist_pct.toFixed(1)}%)
-                                </span>
-                              )}
-                            </span>
-                          )}
+                              {fmtPx(row.stop_loss_price, false)}
+                            </div>
+                            <div
+                              className={`mt-1 text-xs ${
+                                row.stop_loss_dist_pct != null && row.stop_loss_dist_pct >= -2.0
+                                  ? 'font-semibold text-red-300'
+                                  : 'text-zinc-400'
+                              }`}
+                            >
+                              {row.stop_loss_dist_pct != null
+                                ? `${row.stop_loss_dist_pct >= 0 ? '已破 +' : '距 '}${row.stop_loss_dist_pct.toFixed(1)}%`
+                                : '-6% 硬止损'}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-xs text-zinc-500">—</span>
+                        )}
+                      </TableCell>
 
-                          {row.trail_armed && row.trail_stop_price != null ? (
-                            <span
-                              className={`rounded border px-1.5 py-0.5 font-semibold ${
+                      {/* 列7：止盈 / 动态止盈 */}
+                      <TableCell className="whitespace-nowrap font-mono">
+                        {row.trail_armed && row.trail_stop_price != null ? (
+                          <>
+                            <div
+                              className={`text-sm font-bold ${
                                 row.trail_stop_dist_pct != null && row.trail_stop_dist_pct >= -1.5
-                                  ? 'border-amber-400/80 bg-amber-950/60 text-amber-200'
-                                  : 'border-amber-500/45 bg-amber-950/35 text-amber-300'
+                                  ? 'text-amber-300'
+                                  : 'text-amber-200'
                               }`}
                             >
-                              动态止盈 {fmtPx(row.trail_stop_price, false)}
-                              {row.trail_peak_price != null && (
-                                <span className="ml-1 font-normal opacity-85">
-                                  (峰 {fmtPx(row.trail_peak_price, false)}
-                                  {row.trail_peak_gain_pct != null ? `/${row.trail_peak_gain_pct >= 0 ? '+' : ''}${row.trail_peak_gain_pct.toFixed(1)}%` : ''}
-                                  {row.trail_stop_dist_pct != null ? ` · 距 ${row.trail_stop_dist_pct.toFixed(1)}%` : ''})
-                                </span>
-                              )}
-                            </span>
-                          ) : row.trail_arm_price != null ? (
-                            <span className="rounded border border-sky-500/35 bg-sky-950/25 px-1.5 py-0.5 text-sky-200">
-                              追踪激活 {fmtPx(row.trail_arm_price, false)}
-                              {row.trail_arm_dist_pct != null && (
-                                <span className="ml-1 opacity-80">
-                                  (差 {row.trail_arm_dist_pct >= 0 ? '+' : ''}
-                                  {row.trail_arm_dist_pct.toFixed(1)}%，激活后-3.5%止盈)
-                                </span>
-                              )}
-                            </span>
-                          ) : null}
-
-                          {row.is_etf && row.ma20_price != null && (
-                            <span
-                              className={`rounded border px-1.5 py-0.5 ${
-                                row.ma20_dist_pct != null && row.ma20_dist_pct >= 0
-                                  ? 'border-emerald-500/40 bg-emerald-950/25 text-emerald-200'
-                                  : 'border-amber-500/45 bg-amber-950/30 text-amber-200'
-                              }`}
-                            >
-                              MA20 {fmtPx(row.ma20_price, true)}
-                              {row.ma20_dist_pct != null && (
-                                <span className="ml-1 opacity-85">
-                                  ({row.ma20_dist_pct >= 0 ? '站上 +' : '低于 '}
-                                  {row.ma20_dist_pct.toFixed(2)}%)
-                                </span>
-                              )}
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="mt-1 text-xs leading-relaxed text-zinc-400">
-                          {row.can_execute || !isAligned
-                            ? row.ai_status_detail
-                            : row.exit_rule_summary || row.ai_status_detail}
-                        </div>
-                        {row.action_side === 'BUY' && row.min_buy_price != null && (
-                          <div className="mt-1 font-mono text-xs text-amber-300">
-                            放弃线：跌破 {fmtPx(row.min_buy_price, row.is_etf)} 不再加仓
-                            {row.max_buy_price != null && (
-                              <span className="ml-2 text-zinc-400">
-                                · 不追高 {fmtPx(row.max_buy_price, row.is_etf)}
+                              {fmtPx(row.trail_stop_price, false)}
+                              <span className="ml-1.5 rounded bg-amber-500/20 px-1 py-0.5 text-[11px] font-medium text-amber-300">
+                                已武装
                               </span>
-                            )}
-                          </div>
+                            </div>
+                            <div className="mt-1 text-xs text-amber-200/80">
+                              峰 {row.trail_peak_price != null ? fmtPx(row.trail_peak_price, false) : '—'}
+                              {row.trail_stop_dist_pct != null ? ` · 距 ${row.trail_stop_dist_pct.toFixed(1)}%` : ''}
+                            </div>
+                          </>
+                        ) : row.trail_arm_price != null ? (
+                          <>
+                            <div className="text-sm font-medium text-sky-200">
+                              {fmtPx(row.trail_arm_price, false)}
+                              <span className="ml-1.5 text-[11px] text-zinc-400">待激活</span>
+                            </div>
+                            <div className="mt-1 text-xs text-zinc-400">
+                              {row.trail_arm_dist_pct != null
+                                ? `差 ${row.trail_arm_dist_pct >= 0 ? '+' : ''}${row.trail_arm_dist_pct.toFixed(1)}%（+5%→-3.5%）`
+                                : '+5%激活 / -3.5%止盈'}
+                            </div>
+                          </>
+                        ) : row.is_etf ? (
+                          <>
+                            <div className="text-sm text-zinc-300">
+                              {shortDeadline ? `${shortDeadline} 重评` : '5日轮动'}
+                            </div>
+                            <div className="mt-1 text-xs text-zinc-500">AllVol_18% 控仓</div>
+                          </>
+                        ) : row.action_side === 'BUY' && row.min_buy_price != null ? (
+                          <>
+                            <div className="text-sm text-amber-300">放弃线 {fmtPx(row.min_buy_price, false)}</div>
+                            <div className="mt-1 text-xs text-zinc-400">
+                              {row.max_buy_price != null ? `不追高 ${fmtPx(row.max_buy_price, false)}` : '跌破放弃'}
+                            </div>
+                          </>
+                        ) : (
+                          <span className="text-xs text-zinc-500">—</span>
                         )}
                       </TableCell>
 
