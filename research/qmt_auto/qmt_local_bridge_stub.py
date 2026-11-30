@@ -19,16 +19,23 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import sys
 import threading
 import time
+import urllib.request
 import uuid
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import parse_qs, urlparse
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
 
 from utils.common.paths import runtime_path
 
@@ -75,14 +82,31 @@ def _append_jsonl_idempotent(path: Path, row: Mapping[str, Any], dedup_key: str)
 
 def _default_dual_channel_notify(channel: str, title: str, body: str) -> dict[str, Any]:
     """调用 AiStock 现有 `t_notify` 执行微信（8789）或 QQ 邮箱双通道通知。"""
+    safe_title = title if "QMT" in title else f"【QMT·AR4.7】{title}"
+    if channel == "ilink_bridge":
+        base = os.getenv("AISTOCK_WEIXIN_BRIDGE_URL", "http://127.0.0.1:8789").rstrip("/")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        raw = json.dumps({"title": safe_title, "text": body, "source": "qmt_ar47_auto"}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base}/send",
+            data=raw,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            resp = opener.open(req, timeout=10.0)
+            try:
+                res = json.loads(resp.read().decode("utf-8", errors="replace"))
+            finally:
+                resp.close()
+            return {"ok": bool(res.get("ok")), "channel": channel, "detail": str(res)}
+        except Exception as exc:  # noqa: BLE001
+            return {"ok": False, "channel": channel, "detail": f"{type(exc).__name__}: {exc}"}
+
     from services.trading.t_notify import load_notify_config, send_wechat_notification
 
     cfg = load_notify_config()
-    if channel == "ilink_bridge":
-        cfg["ilink_bridge_url"] = os.getenv("AISTOCK_WEIXIN_BRIDGE_URL", "http://127.0.0.1:8789")
     cfg["channel"] = channel
-    # 使用安全标题前缀，确保不触发旧 acct2 屏蔽词同时明确标注 QMT 来源
-    safe_title = title if "QMT" in title else f"【QMT·AR4.7】{title}"
     return send_wechat_notification(safe_title, body, config=cfg)
 
 
@@ -380,8 +404,15 @@ def make_http_handler(service: QmtBridgeStateService):
 
 def serve_forever(host: str = DEFAULT_HOST, port: int = DEFAULT_PORT, base_dir: Optional[Path] = None) -> None:
     svc = QmtBridgeStateService(base_dir=base_dir)
+    log_path = svc.base_dir / "bridge_server.log"
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s [%(levelname)s] %(message)s",
+        handlers=[logging.FileHandler(str(log_path), encoding="utf-8")],
+    )
+    ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer((host, int(port)), make_http_handler(svc))
-    print(f"[QMT Bridge Stub] listening on http://{host}:{port} -> {svc.base_dir}")
+    logging.info("QMT Bridge listening on http://%s:%s -> %s", host, port, svc.base_dir)
     server.serve_forever()
 
 
