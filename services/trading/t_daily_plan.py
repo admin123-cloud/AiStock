@@ -30,10 +30,24 @@ logger = logging.getLogger("t_daily_plan")
 
 QUOTE_CACHE_TTL_SEC = 15.0
 RSI_CACHE_TTL_SEC = 45.0
+RSI_SWR_TRADING_SEC = 300.0
+RSI_OFFHOURS_TTL_SEC = 600.0
+RSI_OFFHOURS_SWR_SEC = 3600.0
+RSI_FAIL_TTL_SEC = 15.0
 
 _qt_cache: dict[str, tuple[float, dict[str, Any]]] = {}
-_rsi_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_rsi_cache: dict[str, tuple[Any, ...]] = {}
+_rsi_refreshing: set[str] = set()
 _PLAN_CACHE_LOCK = threading.Lock()
+
+
+def _is_market_active_window(now_bj: Optional[datetime] = None) -> bool:
+    """判断当前是否为 A 股工作日盘中活跃窗口（09:15~11:35 / 12:55~15:05）。"""
+    dt = now_bj or datetime.now(BJ_TZ)
+    if dt.weekday() >= 5:
+        return False
+    hhmm = dt.hour * 100 + dt.minute
+    return (915 <= hhmm <= 1135) or (1255 <= hhmm <= 1505)
 
 
 def _plan_store_dir() -> Path:
@@ -182,22 +196,37 @@ def fetch_batch_live_quotes(
     return out
 
 
-def fetch_live_rsi_snapshot(
-    code: str,
-    live_price: Optional[float] = None,
-    *,
-    force_refresh: bool = False,
-    timeout: float = 3.0,
-) -> dict[str, Any]:
-    """拉取单票实时 5m/15m RSI14 与当日 5m VWAP（带 45s 内存缓存，fail-safe）。"""
-    code6 = str(code).split(".")[0].zfill(6)
-    now_ts = time.time()
-    if not force_refresh:
-        with _PLAN_CACHE_LOCK:
-            hit = _rsi_cache.get(code6)
-            if hit is not None and (now_ts - hit[0]) < RSI_CACHE_TTL_SEC:
-                return dict(hit[1])
+def _fetch_kline_for_rsi(code6: str, klt: int, ttl: float, timeout: float) -> list[dict[str, Any]]:
+    """拉取分时 K 线：优先东财缓存链路，超时/异常时立即降级腾讯分钟线（避免单票卡死 3s 返回空）。"""
+    try:
+        rows = tts.cached_east_klines(code6, klt, ttl=ttl, timeout=timeout)
+        if rows:
+            return rows
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[t_daily_plan] %s %dm 东财失败/超时，降级腾讯分钟线: %s", code6, klt, exc)
 
+    fallback_fn = getattr(tts, "_tencent_fallback_klines", None)
+    if callable(fallback_fn):
+        try:
+            rows = fallback_fn(code6, klt, 120)
+            if rows:
+                klt_cache = getattr(tts, "_klt_cache", None)
+                if isinstance(klt_cache, dict):
+                    klt_cache[(str(code6), int(klt))] = (time.time(), rows)
+                return rows
+        except Exception as fb_exc:  # noqa: BLE001
+            logger.debug("[t_daily_plan] %s %dm 腾讯分钟线兜底失败: %s", code6, klt, fb_exc)
+    return []
+
+
+def _compute_live_rsi_snapshot(
+    code6: str,
+    live_price: Optional[float],
+    *,
+    timeout: float = 1.5,
+    klt_ttl: float = 45.0,
+) -> dict[str, Any]:
+    """并发拉取 5m/15m 分时K并计算 Wilder RSI14 与当日 5m VWAP。"""
     result: dict[str, Any] = {
         "rsi5m": None,
         "rsi15m": None,
@@ -206,7 +235,12 @@ def fetch_live_rsi_snapshot(
         "source": None,
     }
     try:
-        bars5 = tts.cached_east_klines(code6, 5, ttl=45.0, timeout=timeout)
+        with ThreadPoolExecutor(max_workers=2) as klt_exec:
+            fut5 = klt_exec.submit(_fetch_kline_for_rsi, code6, 5, klt_ttl, timeout)
+            fut15 = klt_exec.submit(_fetch_kline_for_rsi, code6, 15, max(90.0, klt_ttl), timeout)
+            bars5 = fut5.result()
+            bars15 = fut15.result()
+
         if bars5:
             closes5 = [float(b["close"]) for b in bars5 if _safe_float(b.get("close")) is not None]
             if live_price and closes5:
@@ -221,7 +255,6 @@ def fetch_live_rsi_snapshot(
                 result["vwap_5m"] = round(vwap5, 3)
             result["source"] = "kline_5m"
 
-        bars15 = tts.cached_east_klines(code6, 15, ttl=90.0, timeout=timeout)
         if bars15:
             closes15 = [float(b["close"]) for b in bars15 if _safe_float(b.get("close")) is not None]
             if live_price and closes15:
@@ -230,9 +263,72 @@ def fetch_live_rsi_snapshot(
             result["rsi15m"] = round(r15, 1) if r15 is not None else None
     except Exception as exc:  # noqa: BLE001
         logger.debug("[t_daily_plan] %s 实时 RSI 拉取失败: %s", code6, exc)
+    return result
 
+
+def _unpack_rsi_cache_entry(hit: tuple[Any, ...]) -> tuple[float, Optional[str], dict[str, Any]]:
+    if len(hit) >= 3:
+        return float(hit[0]), str(hit[1]) if hit[1] else None, dict(hit[2])
+    return float(hit[0]), None, dict(hit[1])
+
+
+def fetch_live_rsi_snapshot(
+    code: str,
+    live_price: Optional[float] = None,
+    *,
+    force_refresh: bool = False,
+    timeout: float = 1.5,
+) -> dict[str, Any]:
+    """拉取单票实时 5m/15m RSI14 与当日 5m VWAP（交易时段 SWR + 盘后延长 TTL，fail-safe）。"""
+    code6 = str(code).split(".")[0].zfill(6)
+    now_ts = time.time()
+    now_bj = datetime.now(BJ_TZ)
+    today_str = now_bj.strftime("%Y-%m-%d")
+    active_market = _is_market_active_window(now_bj)
+    fresh_ttl = RSI_CACHE_TTL_SEC if active_market else RSI_OFFHOURS_TTL_SEC
+    swr_ttl = RSI_SWR_TRADING_SEC if active_market else RSI_OFFHOURS_SWR_SEC
+
+    if not force_refresh:
+        should_bg_refresh = False
+        stale_data: Optional[dict[str, Any]] = None
+        with _PLAN_CACHE_LOCK:
+            hit = _rsi_cache.get(code6)
+            if hit is not None:
+                cached_ts, cached_day, cached_doc = _unpack_rsi_cache_entry(hit)
+                has_val = (cached_doc.get("rsi5m") is not None) or (cached_doc.get("rsi15m") is not None)
+                age = now_ts - cached_ts
+                same_day = (cached_day is None) or (cached_day == today_str)
+                eff_fresh = fresh_ttl if has_val else RSI_FAIL_TTL_SEC
+                if age < eff_fresh and same_day:
+                    return dict(cached_doc)
+                if has_val and same_day and age < swr_ttl:
+                    stale_data = dict(cached_doc)
+                    if code6 not in _rsi_refreshing:
+                        _rsi_refreshing.add(code6)
+                        should_bg_refresh = True
+        if stale_data is not None:
+            if should_bg_refresh:
+                def _bg_refresh() -> None:
+                    try:
+                        fresh_doc = _compute_live_rsi_snapshot(code6, live_price, timeout=timeout, klt_ttl=fresh_ttl)
+                        with _PLAN_CACHE_LOCK:
+                            # 仅当刷新拿到有效数据时覆盖，避免偶发失败洗掉可用缓存
+                            if fresh_doc.get("rsi5m") is not None or fresh_doc.get("rsi15m") is not None:
+                                _rsi_cache[code6] = (time.time(), today_str, fresh_doc)
+                    finally:
+                        with _PLAN_CACHE_LOCK:
+                            _rsi_refreshing.discard(code6)
+
+                threading.Thread(
+                    target=_bg_refresh,
+                    name=f"rsi-swr-{code6}",
+                    daemon=True,
+                ).start()
+            return stale_data
+
+    result = _compute_live_rsi_snapshot(code6, live_price, timeout=timeout, klt_ttl=fresh_ttl)
     with _PLAN_CACHE_LOCK:
-        _rsi_cache[code6] = (now_ts, result)
+        _rsi_cache[code6] = (time.time(), today_str, result)
     return dict(result)
 
 
@@ -241,7 +337,7 @@ def fetch_batch_live_rsi_snapshots(
     live_price_map: Optional[Mapping[str, Optional[float]]] = None,
     *,
     force_refresh: bool = False,
-    timeout: float = 3.0,
+    timeout: float = 1.5,
 ) -> dict[str, dict[str, Any]]:
     """并发批量拉取多只标的实时 5m/15m RSI14 与当日 5m VWAP，避免串行放大网络延迟。"""
     codes6 = sorted({str(c).split(".")[0].zfill(6) for c in codes if c and str(c).strip()})
@@ -249,7 +345,7 @@ def fetch_batch_live_rsi_snapshots(
         return {}
     prices = live_price_map or {}
     out: dict[str, dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=min(6, max(1, len(codes6)))) as executor:
+    with ThreadPoolExecutor(max_workers=min(12, max(1, len(codes6)))) as executor:
         futures = {
             c: executor.submit(
                 fetch_live_rsi_snapshot,

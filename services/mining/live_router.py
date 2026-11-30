@@ -13,12 +13,16 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from services.g3.ai_screening import load_saved_screening, lookup_stock_ai_sentinel
@@ -154,21 +158,91 @@ def update_regime_route(
     return load_regime_router_config(base_dir)
 
 
+_SLICE_CACHE_LOCK = threading.Lock()
+_SLICE_CACHE: dict[str, dict[str, Any]] = {}
+
+
 def _load_latest_feature_slice(cache_dir: Optional[Path] = None) -> tuple[Optional[str], pd.DataFrame]:
-    """读取本地最新 Parquet 特征宽表的最后 1 个交易日截面（毫秒级，零阻塞）。"""
+    """读取本地最新 Parquet 特征宽表的最后 1 个交易日截面（内存 + Sidecar 双级缓存，毫秒级零阻塞）。"""
     c_dir = cache_dir or runtime_path("mining_cache")
     if not c_dir.exists():
         return None, pd.DataFrame()
     parquets = sorted(c_dir.glob("panel_*.parquet"), key=lambda p: p.stat().st_mtime, reverse=True)
     if not parquets:
         return None, pd.DataFrame()
+    src_path = parquets[0]
     try:
-        df = pq.read_table(parquets[0]).to_pandas()
-        if df.empty or "trade_date" not in df.columns:
+        st = src_path.stat()
+        source_sig = {
+            "name": src_path.name,
+            "mtime_ns": int(st.st_mtime_ns),
+            "size": int(st.st_size),
+        }
+        cache_key = str(c_dir.resolve())
+
+        with _SLICE_CACHE_LOCK:
+            mem = _SLICE_CACHE.get(cache_key)
+            if mem is not None and mem.get("sig") == source_sig:
+                return mem["latest_date"], mem["df"].copy()
+
+        sidecar_parquet = c_dir / f".latest_slice_{src_path.stem}.parquet"
+        sidecar_meta = c_dir / f".latest_slice_{src_path.stem}.meta.json"
+        if sidecar_parquet.exists() and sidecar_meta.exists():
+            try:
+                meta = json.loads(sidecar_meta.read_text(encoding="utf-8"))
+                if (
+                    isinstance(meta, dict)
+                    and meta.get("name") == source_sig["name"]
+                    and meta.get("mtime_ns") == source_sig["mtime_ns"]
+                    and meta.get("size") == source_sig["size"]
+                    and meta.get("latest_date")
+                ):
+                    sl = pq.read_table(sidecar_parquet).to_pandas()
+                    latest_date = str(meta["latest_date"])
+                    with _SLICE_CACHE_LOCK:
+                        _SLICE_CACHE[cache_key] = {
+                            "sig": source_sig,
+                            "latest_date": latest_date,
+                            "df": sl,
+                        }
+                    return latest_date, sl.copy()
+            except Exception:
+                pass
+
+        # 冷读优化：先仅读取 trade_date 单列确定最新交易日，再用 Parquet predicate pushdown 提取单日截面
+        date_tbl = pq.read_table(src_path, columns=["trade_date"])
+        if date_tbl.num_rows == 0 or "trade_date" not in date_tbl.column_names:
             return None, pd.DataFrame()
-        latest_date = str(df["trade_date"].max())
-        sl = df[df["trade_date"] == latest_date].copy()
-        return latest_date, sl
+        latest_raw = pc.max(date_tbl["trade_date"]).as_py()
+        if latest_raw is None:
+            return None, pd.DataFrame()
+        latest_date = str(latest_raw)
+
+        sl_tbl = pq.read_table(src_path, filters=[("trade_date", "==", latest_raw)])
+        sl = sl_tbl.to_pandas()
+        if sl.empty:
+            return None, pd.DataFrame()
+
+        try:
+            tmp_pq = c_dir / f".latest_slice_{src_path.stem}.{os.getpid()}.tmp.parquet"
+            tmp_meta = c_dir / f".latest_slice_{src_path.stem}.{os.getpid()}.tmp.json"
+            pq.write_table(pa.Table.from_pandas(sl, preserve_index=False), tmp_pq)
+            tmp_meta.write_text(
+                json.dumps({**source_sig, "latest_date": latest_date}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            os.replace(tmp_pq, sidecar_parquet)
+            os.replace(tmp_meta, sidecar_meta)
+        except Exception:
+            pass
+
+        with _SLICE_CACHE_LOCK:
+            _SLICE_CACHE[cache_key] = {
+                "sig": source_sig,
+                "latest_date": latest_date,
+                "df": sl,
+            }
+        return latest_date, sl.copy()
     except Exception:
         return None, pd.DataFrame()
 

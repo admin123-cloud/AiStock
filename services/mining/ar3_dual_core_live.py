@@ -19,6 +19,7 @@ import os
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -86,10 +87,30 @@ ASSET_CLASS_LABELS: dict[str, str] = {
     "bond": "利率债",
 }
 
-_RADAR_CACHE: dict[str, Any] = {"key": "", "expires_at": 0.0, "payload": None}
+_RADAR_CACHE: dict[str, Any] = {
+    "key": "",
+    "date": "",
+    "expires_at": 0.0,
+    "swr_until": 0.0,
+    "payload": None,
+    "refreshing": False,
+    "epoch": 0,
+}
 _RADAR_LOCK = threading.Lock()
-_SCAN_BASE_CACHE: dict[str, Any] = {"expires_at": 0.0, "data": None}
+_SCAN_BASE_CACHE: dict[str, Any] = {
+    "date": "",
+    "expires_at": 0.0,
+    "swr_until": 0.0,
+    "data": None,
+    "refreshing": False,
+    "epoch": 0,
+}
 _SCAN_BASE_LOCK = threading.Lock()
+
+RADAR_FRESH_TTL_SEC = 300.0
+RADAR_SWR_GRACE_SEC = 3600.0
+SCAN_BASE_FRESH_TTL_SEC = 600.0
+SCAN_BASE_SWR_GRACE_SEC = 3600.0
 
 
 def _config_path() -> Path:
@@ -194,12 +215,22 @@ def save_ar3_config(
 
 
 def invalidate_ar3_radar_cache(*, clear_base: bool = True) -> None:
-    _RADAR_CACHE["key"] = ""
-    _RADAR_CACHE["expires_at"] = 0.0
-    _RADAR_CACHE["payload"] = None
+    with _RADAR_LOCK:
+        _RADAR_CACHE["key"] = ""
+        _RADAR_CACHE["date"] = ""
+        _RADAR_CACHE["expires_at"] = 0.0
+        _RADAR_CACHE["swr_until"] = 0.0
+        _RADAR_CACHE["payload"] = None
+        _RADAR_CACHE["refreshing"] = False
+        _RADAR_CACHE["epoch"] = int(_RADAR_CACHE.get("epoch", 0)) + 1
     if clear_base:
-        _SCAN_BASE_CACHE["expires_at"] = 0.0
-        _SCAN_BASE_CACHE["data"] = None
+        with _SCAN_BASE_LOCK:
+            _SCAN_BASE_CACHE["date"] = ""
+            _SCAN_BASE_CACHE["expires_at"] = 0.0
+            _SCAN_BASE_CACHE["swr_until"] = 0.0
+            _SCAN_BASE_CACHE["data"] = None
+            _SCAN_BASE_CACHE["refreshing"] = False
+            _SCAN_BASE_CACHE["epoch"] = int(_SCAN_BASE_CACHE.get("epoch", 0)) + 1
 
 
 def _ch_query_df(sql: str, timeout: int = 30) -> pd.DataFrame:
@@ -583,44 +614,50 @@ def _build_etf_radar(
 
 def _compute_stock_scan_base() -> dict[str, Any]:
     """全市场日线与 PIT 财报/预告扫描底层（与主引擎模式/仓位配置无关，可跨配置复用）。"""
-    # 1. 拉取近 95 个自然日正常上市非 ST 股票日 K（~65 交易日，足以算 MA60 + 20日赚钱效应）
-    stocks_df = _ch_query_df(
-        """
-        SELECT code, name
-        FROM stock.stocks FINAL
-        WHERE type = 'stock'
-          AND st = 0 AND quit = 0 AND listing_status = 'active'
-          AND positionCaseInsensitive(name, 'ST') = 0
-          AND position(name, '退') = 0
-        """,
-        timeout=15,
-    )
+    # 1. 并发拉取活跃股票池、行业映射与沪深300索引（消除串行等待）
+    since_160 = (datetime.now(BJ_TZ) - timedelta(days=160)).strftime("%Y-%m-%d")
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        fut_stocks = pool.submit(
+            _ch_query_df,
+            """
+            SELECT code, name
+            FROM stock.stocks FINAL
+            WHERE type = 'stock'
+              AND st = 0 AND quit = 0 AND listing_status = 'active'
+              AND positionCaseInsensitive(name, 'ST') = 0
+              AND position(name, '退') = 0
+            """,
+            15,
+        )
+        fut_ind = pool.submit(
+            _ch_query_df,
+            """
+            SELECT ss.stock_code AS code, any(s.name) AS industry
+            FROM stock.sector_stocks ss
+            INNER JOIN stock.sectors s ON ss.sector_code = s.code
+            WHERE s.type = 'industry' AND length(s.name) > 0
+            GROUP BY ss.stock_code
+            """,
+            15,
+        )
+        fut_hs = pool.submit(
+            _ch_query_df,
+            f"""
+            SELECT toString(trade_date) AS trade_date, close AS hs300_close
+            FROM stock.kline_daily FINAL
+            WHERE code = '000300.SH' AND trade_date >= '{since_160}'
+            ORDER BY trade_date
+            """,
+            15,
+        )
+        stocks_df = fut_stocks.result()
+        ind_df = fut_ind.result()
+        hs_df = fut_hs.result()
+
     valid_codes = set(stocks_df["code"].astype(str))
     name_map = dict(zip(stocks_df["code"].astype(str), stocks_df["name"].astype(str)))
-
-    ind_df = _ch_query_df(
-        """
-        SELECT ss.stock_code AS code, any(s.name) AS industry
-        FROM stock.sector_stocks ss
-        INNER JOIN stock.sectors s ON ss.sector_code = s.code
-        WHERE s.type = 'industry' AND length(s.name) > 0
-        GROUP BY ss.stock_code
-        """,
-        timeout=15,
-    )
     ind_map = dict(zip(ind_df["code"].astype(str), ind_df["industry"].astype(str)))
 
-    # 确定最近 70 个交易日起始日（用沪深300索引）
-    since_160 = (datetime.now(BJ_TZ) - timedelta(days=160)).strftime("%Y-%m-%d")
-    hs_df = _ch_query_df(
-        f"""
-        SELECT toString(trade_date) AS trade_date, close AS hs300_close
-        FROM stock.kline_daily FINAL
-        WHERE code = '000300.SH' AND trade_date >= '{since_160}'
-        ORDER BY trade_date
-        """,
-        timeout=15,
-    )
     if len(hs_df) < 25:
         return {"available": False, "error": "沪深300日线数据不足，无法扫描双选股雷达。"}
     hs_df = hs_df.tail(70).reset_index(drop=True)
@@ -631,55 +668,62 @@ def _compute_stock_scan_base() -> dict[str, Any]:
     fin_since = (start_dt_obj - timedelta(days=210)).strftime("%Y-%m-%d")
     fc_since = (start_dt_obj - timedelta(days=100)).strftime("%Y-%m-%d")
 
-    kline = _ch_query_df(
-        f"""
-        SELECT code, toString(trade_date) AS trade_date, open, high, close, amount
-        FROM stock.kline_daily FINAL
-        WHERE trade_date >= '{start_dt}' AND trade_date <= '{latest_dt}'
-          AND close > 0 AND amount > 0
-        ORDER BY code, trade_date
-        """,
-        timeout=30,
-    )
+    # 2. 并发拉取全市场近 70 日个股日K、PIT 财报（notice_date <= latest_dt）与业绩预告
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        fut_kline = pool.submit(
+            _ch_query_df,
+            f"""
+            SELECT code, toString(trade_date) AS trade_date, open, high, close, amount
+            FROM stock.kline_daily FINAL
+            WHERE trade_date >= '{start_dt}' AND trade_date <= '{latest_dt}'
+              AND close > 0 AND amount > 0
+            ORDER BY code, trade_date
+            """,
+            30,
+        )
+        fut_fin = pool.submit(
+            _ch_query_df,
+            f"""
+            SELECT
+                code,
+                toString(report_date) AS report_date,
+                toString(notice_date) AS notice_date,
+                source_type,
+                revenue_yoy_pct,
+                net_profit,
+                net_profit_yoy_pct,
+                roe_pct
+            FROM stock.stock_financial_disclosure FINAL
+            WHERE notice_date > report_date
+              AND notice_date >= '{fin_since}'
+              AND notice_date <= '{latest_dt}'
+            ORDER BY code, notice_date, report_date
+            """,
+            20,
+        )
+        fut_fc = pool.submit(
+            _ch_query_df,
+            f"""
+            SELECT
+                code,
+                toString(report_date) AS fc_report_date,
+                toString(notice_date) AS fc_notice_date,
+                predict_type AS fc_predict_type,
+                yoy_lower_pct AS fc_yoy_lower
+            FROM stock.stock_earnings_forecast FINAL
+            WHERE notice_date >= '{fc_since}'
+              AND notice_date <= '{latest_dt}'
+            ORDER BY code, notice_date, report_date
+            """,
+            20,
+        )
+        kline = fut_kline.result()
+        fin = fut_fin.result()
+        fc = fut_fc.result()
+
     kline = kline.loc[kline["code"].astype(str).isin(valid_codes)].reset_index(drop=True)
     if kline.empty:
         return {"available": False, "error": "个股日线为空。"}
-
-    # 2. 拉取 PIT 财报（notice_date <= latest_dt）与业绩预告（排雷盾）
-    fin = _ch_query_df(
-        f"""
-        SELECT
-            code,
-            toString(report_date) AS report_date,
-            toString(notice_date) AS notice_date,
-            source_type,
-            revenue_yoy_pct,
-            net_profit,
-            net_profit_yoy_pct,
-            roe_pct
-        FROM stock.stock_financial_disclosure FINAL
-        WHERE notice_date > report_date
-          AND notice_date >= '{fin_since}'
-          AND notice_date <= '{latest_dt}'
-        ORDER BY code, notice_date, report_date
-        """,
-        timeout=20,
-    )
-    fc = _ch_query_df(
-        f"""
-        SELECT
-            code,
-            toString(report_date) AS fc_report_date,
-            toString(notice_date) AS fc_notice_date,
-            predict_type AS fc_predict_type,
-            yoy_lower_pct AS fc_yoy_lower
-        FROM stock.stock_earnings_forecast FINAL
-        WHERE notice_date >= '{fc_since}'
-          AND notice_date <= '{latest_dt}'
-        ORDER BY code, notice_date, report_date
-        """,
-        timeout=20,
-    )
 
     # 3. 计算技术指标（严格基于当日及之前收盘，零未来函数；使用 Cython 原生 rolling 替代 transform(lambda)）
     g = kline.groupby("code", sort=False)
@@ -876,30 +920,71 @@ def _compute_stock_scan_base() -> dict[str, Any]:
 
 
 def _get_stock_scan_base(*, force_refresh: bool = False) -> dict[str, Any]:
-    """带 Single-Flight 锁的 10 分钟全市场扫描底座缓存。"""
+    """带 Single-Flight 锁与 SWR 的 10 分钟全市场扫描底座缓存（过期先返旧值 + 后台刷新）。"""
+    today_bj = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
     now_mono = time.monotonic()
-    if (
-        not force_refresh
-        and _SCAN_BASE_CACHE["data"] is not None
-        and now_mono < float(_SCAN_BASE_CACHE["expires_at"])
-    ):
-        return _SCAN_BASE_CACHE["data"]
+    stale_data: Optional[dict[str, Any]] = None
+    should_bg = False
+
+    if not force_refresh:
+        with _SCAN_BASE_LOCK:
+            cached = _SCAN_BASE_CACHE.get("data")
+            same_day = _SCAN_BASE_CACHE.get("date") == today_bj
+            if cached is not None and same_day:
+                if now_mono < float(_SCAN_BASE_CACHE.get("expires_at", 0.0)):
+                    return cached
+                if now_mono < float(_SCAN_BASE_CACHE.get("swr_until", 0.0)):
+                    stale_data = cached
+                    if not _SCAN_BASE_CACHE.get("refreshing"):
+                        _SCAN_BASE_CACHE["refreshing"] = True
+                        should_bg = True
+                        bg_epoch = int(_SCAN_BASE_CACHE.get("epoch", 0))
+        if stale_data is not None:
+            if should_bg:
+                def _bg_refresh_base() -> None:
+                    try:
+                        fresh = _compute_stock_scan_base()
+                        if fresh.get("available"):
+                            with _SCAN_BASE_LOCK:
+                                if int(_SCAN_BASE_CACHE.get("epoch", 0)) == bg_epoch:
+                                    t_now = time.monotonic()
+                                    _SCAN_BASE_CACHE["data"] = fresh
+                                    _SCAN_BASE_CACHE["date"] = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+                                    _SCAN_BASE_CACHE["expires_at"] = t_now + SCAN_BASE_FRESH_TTL_SEC
+                                    _SCAN_BASE_CACHE["swr_until"] = t_now + SCAN_BASE_SWR_GRACE_SEC
+                    except Exception:
+                        pass
+                    finally:
+                        with _SCAN_BASE_LOCK:
+                            _SCAN_BASE_CACHE["refreshing"] = False
+
+                threading.Thread(
+                    target=_bg_refresh_base,
+                    name="ar3-scan-base-swr",
+                    daemon=True,
+                ).start()
+            return stale_data
 
     with _SCAN_BASE_LOCK:
         now_mono = time.monotonic()
         if (
             not force_refresh
-            and _SCAN_BASE_CACHE["data"] is not None
-            and now_mono < float(_SCAN_BASE_CACHE["expires_at"])
+            and _SCAN_BASE_CACHE.get("data") is not None
+            and _SCAN_BASE_CACHE.get("date") == today_bj
+            and now_mono < float(_SCAN_BASE_CACHE.get("expires_at", 0.0))
         ):
             return _SCAN_BASE_CACHE["data"]
+        req_epoch = int(_SCAN_BASE_CACHE.get("epoch", 0))
         try:
             res = _compute_stock_scan_base()
         except Exception as exc:
             return {"available": False, "error": f"扫描 F2A/F3A 雷达查询失败: {exc}"}
-        if res.get("available"):
+        if res.get("available") and int(_SCAN_BASE_CACHE.get("epoch", 0)) == req_epoch:
+            t_now = time.monotonic()
             _SCAN_BASE_CACHE["data"] = res
-            _SCAN_BASE_CACHE["expires_at"] = time.monotonic() + 600.0
+            _SCAN_BASE_CACHE["date"] = today_bj
+            _SCAN_BASE_CACHE["expires_at"] = t_now + SCAN_BASE_FRESH_TTL_SEC
+            _SCAN_BASE_CACHE["swr_until"] = t_now + SCAN_BASE_SWR_GRACE_SEC
         return res
 
 
@@ -1382,6 +1467,101 @@ def _overlay_live_quotes_on_radar(
     return payload
 
 
+def _compute_radar_payload(
+    *,
+    cfg: Mapping[str, Any],
+    regime: str,
+    panic_signal: Optional[Mapping[str, Any]],
+    panic_flag: bool,
+    dyn_enabled: bool,
+    cd_enabled: bool,
+    cd_alpha: float,
+    pwb_enabled: bool,
+    etf_vt_pct: float,
+    force_refresh: bool,
+) -> dict[str, Any]:
+    """构建 AR4.8 双核雷达负载（由冷路径与 SWR 后台刷新共享）。"""
+    from services.mining.ar4_macro_service import get_ar4_macro_snapshot
+
+    macro_snap = get_ar4_macro_snapshot(
+        base_stock_cap_pct=int(cfg["stock_budget_cap_pct"]),
+        enable_dynamic=dyn_enabled,
+        force_refresh=force_refresh,
+    )
+    macro_dec = macro_snap.get("decision") or {}
+    effective_stock_cap = int(macro_dec.get("effective_stock_cap_pct", cfg["stock_budget_cap_pct"]))
+    sb_net_20d_yi = float(macro_snap.get("sb_net_20d_yi") or 0.0) if macro_snap.get("available") else 0.0
+
+    is_offensive = regime in ("offensive", "extreme_offensive")
+    is_panic_ab_active = bool(panic_flag and not is_offensive)
+    stock_cap_for_scan = 50 if is_panic_ab_active else effective_stock_cap
+
+    etf_radar = _build_etf_radar(
+        regime=regime,
+        etf_core_mode=cfg["etf_core_mode"],
+        stock_budget_cap_pct=effective_stock_cap,
+        panic_signal=panic_signal,
+        sb_net_20d_yi=sb_net_20d_yi,
+        etf_vol_target_pct=etf_vt_pct,
+    )
+    stock_radar = _scan_f2a_f3a_and_money_effect(
+        active_stock_mode="ab_blend" if is_panic_ab_active else cfg["active_stock_mode"],
+        max_slots=cfg["max_slots"],
+        stock_budget_cap_pct=stock_cap_for_scan,
+        is_offensive=is_offensive and effective_stock_cap > 0,
+        is_panic_ab_active=is_panic_ab_active,
+        enable_cleandual_offensive=cd_enabled,
+        cleandual_alpha=cd_alpha,
+        enable_panic_whitebox=pwb_enabled,
+        force_refresh=force_refresh,
+    )
+
+    cfg_with_eff = dict(cfg)
+    cfg_with_eff["effective_stock_budget_cap_pct"] = stock_cap_for_scan if is_panic_ab_active else effective_stock_cap
+    cfg_with_eff["dynamic_cap_reason"] = (
+        f"AR4.8 极端冰点 30m 确认：透明双因子白盒(ROE+负5日量价)半仓切入 10 万可执行 Top4 真龙 + 50% AllVol_{etf_vt_pct:g}% 避险 ETF"
+        if is_panic_ab_active
+        else str(macro_dec.get("cap_reason") or "")
+    )
+
+    ar47_meta = dict((stock_radar.get("ar47_meta") or {}) if isinstance(stock_radar, Mapping) else {})
+    raw_ver = str(ar47_meta.get("strategy_version") or "AR4.7")
+    if raw_ver == "AR4.7" and etf_vt_pct > 0.0:
+        eff_ver = "AR4.8"
+        ar47_meta["strategy_version"] = "AR4.8"
+        ar47_meta["etf_vol_target_pct"] = round(etf_vt_pct, 1)
+    else:
+        eff_ver = raw_ver
+    if isinstance(stock_radar, dict):
+        stock_radar["ar47_meta"] = ar47_meta
+
+    return {
+        "version": eff_ver,
+        "generated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
+        "regime": regime,
+        "is_offensive": is_offensive,
+        "is_panic_ab_active": is_panic_ab_active,
+        "config": cfg_with_eff,
+        "ar47_status": ar47_meta,
+        "macro_dashboard": macro_snap,
+        "stock_mode_options": [
+            {"id": k, **v} for k, v in STOCK_MODE_META.items()
+        ],
+        "etf_mode_options": [
+            {"id": k, **v} for k, v in ETF_MODE_META.items()
+        ],
+        "evidence": {
+            "ar48": {"cum_ret_pct": 535.7, "ann_ret_pct": 30.7, "max_dd_pct": 20.2, "sharpe": 1.41, "calmar": 1.52, "yr4_ret_pct": 430.5, "yr4_dd_pct": 16.7, "yr4_calmar": 3.20, "oos_pct": 33.1},
+            "ar47": {"cum_ret_pct": 557.58, "ann_ret_pct": 31.34, "max_dd_pct": 27.68, "sharpe": 1.35, "calmar": 1.13, "wf5yr_oos_pct": 507.32, "wf5yr_calmar": 2.32, "oos_pct": 28.77},
+            "ar46": {"cum_ret_pct": 432.73, "ann_ret_pct": 27.39, "max_dd_pct": 28.81, "sharpe": 1.21, "calmar": 0.95, "wf5yr_oos_pct": 395.72, "wf5yr_calmar": 2.00, "oos_pct": 25.17},
+            "ar45_l3b": {"cum_ret_pct": 281.55, "ann_ret_pct": 41.06, "max_dd_pct": 19.07, "sharpe": 1.64, "calmar": 2.15, "oos_pct": 8.48, "oos_dd_pct": 11.61},
+            "ar45_l4": {"cum_ret_pct": 255.91, "ann_ret_pct": 38.56, "max_dd_pct": 14.42, "sharpe": 1.63, "calmar": 2.67, "oos_pct": 7.77},
+        },
+        "etf_radar": etf_radar,
+        "stock_radar": stock_radar,
+    }
+
+
 def build_ar3_dual_core_radar(
     *,
     market_gate: Optional[Mapping[str, Any]] = None,
@@ -1389,9 +1569,7 @@ def build_ar3_dual_core_radar(
     force_refresh: bool = False,
     include_live_quotes: bool = True,
 ) -> dict[str, Any]:
-    """构建 AR4.6 终极双核实时雷达（AR4.5-L3b 底座 + 冰点 30m 半仓 10万可执行 AB_BLEND 真龙）。"""
-    from services.mining.ar4_macro_service import get_ar4_macro_snapshot
-
+    """构建 AR4.6 终极双核实时雷达（SWR 缓存防过期阻塞，并实时叠加盘中现价）。"""
     cfg = load_ar3_config()
     regime = str((market_gate or {}).get("regime") or "balanced")
     panic_flag = bool((panic_signal or {}).get("triggered"))
@@ -1401,106 +1579,95 @@ def build_ar3_dual_core_radar(
     pwb_enabled = bool(cfg.get("enable_panic_whitebox", True))
     etf_vt_pct = float(DEFAULT_ETF_VOL_TARGET_PCT if cfg.get("etf_vol_target_pct") is None else cfg.get("etf_vol_target_pct"))
     cache_key = f"{regime}|{panic_flag}|{cfg['active_stock_mode']}|{cfg['etf_core_mode']}|{cfg['stock_budget_cap_pct']}|{dyn_enabled}|{cfg['max_slots']}|{cd_enabled}|{cd_alpha:.2f}|{pwb_enabled}|{etf_vt_pct:.1f}"
+    today_bj = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
 
     now_mono = time.monotonic()
-    if (
-        not force_refresh
-        and _RADAR_CACHE["payload"] is not None
-        and _RADAR_CACHE["key"] == cache_key
-        and now_mono < float(_RADAR_CACHE["expires_at"])
-    ):
-        cached = _RADAR_CACHE["payload"]
-        return _overlay_live_quotes_on_radar(cached) if include_live_quotes else cached
+    stale_payload: Optional[dict[str, Any]] = None
+    should_bg = False
+
+    if not force_refresh:
+        with _RADAR_LOCK:
+            cached = _RADAR_CACHE.get("payload")
+            if (
+                cached is not None
+                and _RADAR_CACHE.get("key") == cache_key
+                and _RADAR_CACHE.get("date") == today_bj
+            ):
+                if now_mono < float(_RADAR_CACHE.get("expires_at", 0.0)):
+                    return _overlay_live_quotes_on_radar(cached) if include_live_quotes else cached
+                if now_mono < float(_RADAR_CACHE.get("swr_until", 0.0)):
+                    stale_payload = cached
+                    if not _RADAR_CACHE.get("refreshing"):
+                        _RADAR_CACHE["refreshing"] = True
+                        should_bg = True
+                        bg_epoch = int(_RADAR_CACHE.get("epoch", 0))
+        if stale_payload is not None:
+            if should_bg:
+                def _bg_refresh_radar() -> None:
+                    try:
+                        fresh_payload = _compute_radar_payload(
+                            cfg=cfg,
+                            regime=regime,
+                            panic_signal=panic_signal,
+                            panic_flag=panic_flag,
+                            dyn_enabled=dyn_enabled,
+                            cd_enabled=cd_enabled,
+                            cd_alpha=cd_alpha,
+                            pwb_enabled=pwb_enabled,
+                            etf_vt_pct=etf_vt_pct,
+                            force_refresh=True,
+                        )
+                        with _RADAR_LOCK:
+                            if int(_RADAR_CACHE.get("epoch", 0)) == bg_epoch:
+                                t_now = time.monotonic()
+                                _RADAR_CACHE["key"] = cache_key
+                                _RADAR_CACHE["date"] = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
+                                _RADAR_CACHE["expires_at"] = t_now + RADAR_FRESH_TTL_SEC
+                                _RADAR_CACHE["swr_until"] = t_now + RADAR_SWR_GRACE_SEC
+                                _RADAR_CACHE["payload"] = fresh_payload
+                    except Exception:
+                        pass
+                    finally:
+                        with _RADAR_LOCK:
+                            _RADAR_CACHE["refreshing"] = False
+
+                threading.Thread(
+                    target=_bg_refresh_radar,
+                    name="ar3-radar-swr",
+                    daemon=True,
+                ).start()
+            return _overlay_live_quotes_on_radar(stale_payload) if include_live_quotes else stale_payload
 
     with _RADAR_LOCK:
         now_mono = time.monotonic()
         if (
             not force_refresh
-            and _RADAR_CACHE["payload"] is not None
-            and _RADAR_CACHE["key"] == cache_key
-            and now_mono < float(_RADAR_CACHE["expires_at"])
+            and _RADAR_CACHE.get("payload") is not None
+            and _RADAR_CACHE.get("key") == cache_key
+            and _RADAR_CACHE.get("date") == today_bj
+            and now_mono < float(_RADAR_CACHE.get("expires_at", 0.0))
         ):
             cached = _RADAR_CACHE["payload"]
             return _overlay_live_quotes_on_radar(cached) if include_live_quotes else cached
 
-        macro_snap = get_ar4_macro_snapshot(
-            base_stock_cap_pct=int(cfg["stock_budget_cap_pct"]),
-            enable_dynamic=dyn_enabled,
-            force_refresh=force_refresh,
-        )
-        macro_dec = macro_snap.get("decision") or {}
-        effective_stock_cap = int(macro_dec.get("effective_stock_cap_pct", cfg["stock_budget_cap_pct"]))
-        sb_net_20d_yi = float(macro_snap.get("sb_net_20d_yi") or 0.0) if macro_snap.get("available") else 0.0
-
-        is_offensive = regime in ("offensive", "extreme_offensive")
-        is_panic_ab_active = bool(panic_flag and not is_offensive)
-        stock_cap_for_scan = 50 if is_panic_ab_active else effective_stock_cap
-
-        etf_radar = _build_etf_radar(
+        req_epoch = int(_RADAR_CACHE.get("epoch", 0))
+        payload = _compute_radar_payload(
+            cfg=cfg,
             regime=regime,
-            etf_core_mode=cfg["etf_core_mode"],
-            stock_budget_cap_pct=effective_stock_cap,
             panic_signal=panic_signal,
-            sb_net_20d_yi=sb_net_20d_yi,
-            etf_vol_target_pct=etf_vt_pct,
-        )
-        stock_radar = _scan_f2a_f3a_and_money_effect(
-            active_stock_mode="ab_blend" if is_panic_ab_active else cfg["active_stock_mode"],
-            max_slots=cfg["max_slots"],
-            stock_budget_cap_pct=stock_cap_for_scan,
-            is_offensive=is_offensive and effective_stock_cap > 0,
-            is_panic_ab_active=is_panic_ab_active,
-            enable_cleandual_offensive=cd_enabled,
-            cleandual_alpha=cd_alpha,
-            enable_panic_whitebox=pwb_enabled,
+            panic_flag=panic_flag,
+            dyn_enabled=dyn_enabled,
+            cd_enabled=cd_enabled,
+            cd_alpha=cd_alpha,
+            pwb_enabled=pwb_enabled,
+            etf_vt_pct=etf_vt_pct,
             force_refresh=force_refresh,
         )
-
-        cfg_with_eff = dict(cfg)
-        cfg_with_eff["effective_stock_budget_cap_pct"] = stock_cap_for_scan if is_panic_ab_active else effective_stock_cap
-        cfg_with_eff["dynamic_cap_reason"] = (
-            f"AR4.8 极端冰点 30m 确认：透明双因子白盒(ROE+负5日量价)半仓切入 10 万可执行 Top4 真龙 + 50% AllVol_{etf_vt_pct:g}% 避险 ETF"
-            if is_panic_ab_active
-            else str(macro_dec.get("cap_reason") or "")
-        )
-
-        ar47_meta = dict((stock_radar.get("ar47_meta") or {}) if isinstance(stock_radar, Mapping) else {})
-        raw_ver = str(ar47_meta.get("strategy_version") or "AR4.7")
-        if raw_ver == "AR4.7" and etf_vt_pct > 0.0:
-            eff_ver = "AR4.8"
-            ar47_meta["strategy_version"] = "AR4.8"
-            ar47_meta["etf_vol_target_pct"] = round(etf_vt_pct, 1)
-        else:
-            eff_ver = raw_ver
-        if isinstance(stock_radar, dict):
-            stock_radar["ar47_meta"] = ar47_meta
-
-        payload: dict[str, Any] = {
-            "version": eff_ver,
-            "generated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S"),
-            "regime": regime,
-            "is_offensive": is_offensive,
-            "is_panic_ab_active": is_panic_ab_active,
-            "config": cfg_with_eff,
-            "ar47_status": ar47_meta,
-            "macro_dashboard": macro_snap,
-            "stock_mode_options": [
-                {"id": k, **v} for k, v in STOCK_MODE_META.items()
-            ],
-            "etf_mode_options": [
-                {"id": k, **v} for k, v in ETF_MODE_META.items()
-            ],
-            "evidence": {
-                "ar48": {"cum_ret_pct": 535.7, "ann_ret_pct": 30.7, "max_dd_pct": 20.2, "sharpe": 1.41, "calmar": 1.52, "yr4_ret_pct": 430.5, "yr4_dd_pct": 16.7, "yr4_calmar": 3.20, "oos_pct": 33.1},
-                "ar47": {"cum_ret_pct": 557.58, "ann_ret_pct": 31.34, "max_dd_pct": 27.68, "sharpe": 1.35, "calmar": 1.13, "wf5yr_oos_pct": 507.32, "wf5yr_calmar": 2.32, "oos_pct": 28.77},
-                "ar46": {"cum_ret_pct": 432.73, "ann_ret_pct": 27.39, "max_dd_pct": 28.81, "sharpe": 1.21, "calmar": 0.95, "wf5yr_oos_pct": 395.72, "wf5yr_calmar": 2.00, "oos_pct": 25.17},
-                "ar45_l3b": {"cum_ret_pct": 281.55, "ann_ret_pct": 41.06, "max_dd_pct": 19.07, "sharpe": 1.64, "calmar": 2.15, "oos_pct": 8.48, "oos_dd_pct": 11.61},
-                "ar45_l4": {"cum_ret_pct": 255.91, "ann_ret_pct": 38.56, "max_dd_pct": 14.42, "sharpe": 1.63, "calmar": 2.67, "oos_pct": 7.77},
-            },
-            "etf_radar": etf_radar,
-            "stock_radar": stock_radar,
-        }
-        _RADAR_CACHE["key"] = cache_key
-        _RADAR_CACHE["expires_at"] = time.monotonic() + 300.0
-        _RADAR_CACHE["payload"] = payload
+        if int(_RADAR_CACHE.get("epoch", 0)) == req_epoch:
+            t_now = time.monotonic()
+            _RADAR_CACHE["key"] = cache_key
+            _RADAR_CACHE["date"] = today_bj
+            _RADAR_CACHE["expires_at"] = t_now + RADAR_FRESH_TTL_SEC
+            _RADAR_CACHE["swr_until"] = t_now + RADAR_SWR_GRACE_SEC
+            _RADAR_CACHE["payload"] = payload
         return _overlay_live_quotes_on_radar(payload) if include_live_quotes else payload
