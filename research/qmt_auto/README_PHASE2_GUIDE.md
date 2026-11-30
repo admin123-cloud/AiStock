@@ -11,6 +11,10 @@
    - `DRY_RUN = True`（默认干跑）
    - `ARM_LIVE_TRADING = False`（默认未上膛）
    - 仅当 **同时** 满足 `DRY_RUN = False`、`ARM_LIVE_TRADING = True`、非回测模式、交易时段（`09:35~11:28`, `13:02~14:55`）且资金账号有效时，才会调用内置 `passorder()` / `cancel()`。
+3. **高确定性休眠门禁（`open_gate`，支持在 `qmt_runtime_config.json` 热切换，无需改策略代码）**：
+   - `panic_only`（稳健备用库默认推荐）：平时 100% 空仓休眠（`status="standby_cash"`，零主动下单）；仅当 `AR4.8` 触发极端冰点 `panic_triggered=True` 时买入 `159915.SZ + 512100.SH`（豁免 MA20 硬拦截），持有满足 `-6%` 硬止损 / `+12%` 止盈 / 满 `5` 交易日 / 宽度回升 `>=38%` 任一条件即清仓回现金并触发 `2` 日冷却锁。
+   - `panic_or_offensive`：仅极端冰点或 `is_offensive=True` 主升期出击，其余横盘/防守期空仓休眠。
+   - `always`：全周期跟随 `AR4.8` 跨资产 ETF 镜像。
 
 ---
 

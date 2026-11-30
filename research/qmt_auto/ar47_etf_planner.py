@@ -278,6 +278,7 @@ def extract_signal_from_aistock(
     plan_doc=None,
     cfg=None,
     panic_mirror_mode="DEFENSIVE_ONLY",
+    open_gate="always",
 ):
     """从 AiStock 在线 `/radar` 与 `/rebalance-plan` 提取纯净 `AR4.7_ETF_ONLY_MIRROR` 目标组合。
 
@@ -285,14 +286,16 @@ def extract_signal_from_aistock(
     1. 生产 `/radar` 当前在 AR4.8 下输出 `account_weight_pct` 仅占 50%（另外 50% 为个股预算），
        而 `basket_weight_pct`（或 `acct2` 的 `target_allocation`）已按 ETF 篮子归一化为 100% 且含 `AllVol_18%` 缩仓+十年国债泊位；
     2. 过滤无权限 ETF（如开启 `exclude_588_etf`），若遇 `bond` 低于 MA20 标记 `eligible=False`，保留现金安全垫（不强塞风险资产）；
-    3. 支持 `panic_mirror_mode`:
-       - `"DEFENSIVE_ONLY"`: 严格按 `/radar` `etf_radar.targets` / `plan.target_allocation` 走避险镜像；
-       - `"PANIC_30_30_40"`: 若 `panic_triggered=True` 且原计划未配 159915/512100，按 30% 159915 + 30% 512100 + 40% 非A股避险合成镜象仓。
+    3. 支持 `open_gate` 高确定性休眠门禁：
+       - `"always"`: 全周期跟随 AR4.8 ETF 镜像；
+       - `"panic_only"`: 平时 100% 空仓休眠，仅当 `panic_triggered=True` 时买入 50% `159915.SZ` + 50% `512100.SH`；
+       - `"panic_or_offensive"`: 仅极端冰点或 `is_offensive=True` 时开仓，横盘/防守期一律空仓现金。
     """
     cfg = cfg or KillSwitchConfig()
     radar = radar_doc or {}
     er = radar.get("etf_radar") or {}
     plan = plan_doc or {}
+    gate_mode = str(open_gate or "always").strip().lower()
 
     version = str(radar.get("version") or "AR4.8")
     regime = str(plan.get("regime") or radar.get("regime") or "defensive")
@@ -304,6 +307,12 @@ def extract_signal_from_aistock(
         if "panic_triggered" in plan
         else (er.get("panic_triggered") or radar.get("is_panic_ab_active"))
     )
+    macro_dash = radar.get("macro_dashboard") or {}
+    raw_breadth = plan.get("breadth_pct") or radar.get("breadth_pct") or macro_dash.get("breadth_pct") or macro_dash.get("market_above_ma20_pct")
+    try:
+        breadth_pct = float(raw_breadth) if raw_breadth is not None else None
+    except (TypeError, ValueError):
+        breadth_pct = None
 
     # 提取全池 MA20 与资格元数据
     universe_meta = {}
@@ -355,10 +364,23 @@ def extract_signal_from_aistock(
                 "reason": str(item.get("reason") or ""),
             })
 
+    # 高确定性开仓门禁（panic_only / panic_or_offensive）：未触发高确定性信号时清空目标保持 100% 现金待命
+    if gate_mode == "panic_only":
+        if panic_triggered and (not is_offensive):
+            targets_raw = _build_panic_rebound_targets(universe_meta, cfg, "open_gate=panic_only 冰点30m确认出击双宽基")
+        else:
+            targets_raw = []
+    elif gate_mode == "panic_or_offensive":
+        if panic_triggered and (not is_offensive):
+            targets_raw = _build_panic_rebound_targets(universe_meta, cfg, "open_gate=panic_or_offensive 冰点30m确认出击")
+        elif not is_offensive:
+            targets_raw = []
+
     # 若启用 PANIC_30_30_40 镜像模式且当前触发极端冰点、且尚未显式含双宽基
     existing_codes = set([t["code"] for t in targets_raw])
     if (
-        str(panic_mirror_mode).upper() == "PANIC_30_30_40"
+        gate_mode == "always"
+        and str(panic_mirror_mode).upper() == "PANIC_30_30_40"
         and (not is_offensive)
         and panic_triggered
         and not ("159915.SZ" in existing_codes or "512100.SH" in existing_codes)
@@ -420,6 +442,8 @@ def extract_signal_from_aistock(
         "regime": regime,
         "is_offensive": is_offensive,
         "panic_triggered": panic_triggered,
+        "breadth_pct": breadth_pct,
+        "open_gate": gate_mode,
         "targets": target_by_code,
         "universe_meta": universe_meta,
         "blocked_targets": blocked_notes,
@@ -585,6 +609,79 @@ def count_weekdays_between(start_date, end_date):
     return cnt
 
 
+def _build_panic_rebound_targets(universe_meta, cfg, reason):
+    """构造冰点 30m 双宽基等权反弹目标篮子（受权限过滤与权重归一化约束）。"""
+    panic_targets = []
+    for pcode, pw in (("159915.SZ", 0.50), ("512100.SH", 0.50)):
+        ok_p, _ = check_symbol_permission(pcode, cfg)
+        if ok_p:
+            um = universe_meta.get(pcode, {})
+            panic_targets.append({
+                "code": pcode,
+                "name": um.get("name") or ETF_UNIVERSE_META.get(pcode, {}).get("name", pcode),
+                "weight": pw,
+                "ma20": float(um.get("ma20") or 0.0),
+                "ref_price": 0.0,
+                "entry_rule": "panic_rebound_30m",
+                "asset_class": "cn_broad",
+                "reason": reason,
+            })
+    tot_pt = sum([x["weight"] for x in panic_targets])
+    if tot_pt > 0:
+        for x in panic_targets:
+            x["weight"] = round(x["weight"] / tot_pt, 6)
+    return panic_targets
+
+
+def evaluate_panic_only_exit(
+    lock_state,
+    today_str,
+    signal,
+    holdings,
+    live_prices,
+    max_hold_days=5,
+    stop_loss_pct=-0.06,
+    take_profit_pct=0.12,
+    breadth_exit_pct=38.0,
+):
+    """评估冰点高确定性持仓的退出条件（<=5日 / -6%硬止损 / +12%止盈 / 宽度>=38%或转进攻）。"""
+    state = lock_state or {}
+    last_date = str(state.get("last_rebal_date") or "")[:10]
+    if not last_date:
+        return True, "panic_only_untracked_holdings_exit"
+
+    elapsed = count_weekdays_between(last_date, today_str)
+    sig = signal or {}
+    breadth = sig.get("breadth_pct")
+    is_off = bool(sig.get("is_offensive"))
+
+    cost_sum = 0.0
+    mkt_sum = 0.0
+    for code, pos in (holdings or {}).items():
+        qc = normalize_qmt_code(code)
+        vol = int((pos or {}).get("volume") or 0)
+        if qc not in ETF_UNIVERSE_META or vol < 100:
+            continue
+        op = float((pos or {}).get("open_price") or (pos or {}).get("cost_price") or 0.0)
+        px = float((live_prices or {}).get(qc) or (pos or {}).get("last_price") or 0.0)
+        if op > 0.0 and px > 0.0:
+            cost_sum += vol * op
+            mkt_sum += vol * px
+    pnl = ((mkt_sum / cost_sum) - 1.0) if cost_sum > 0.0 else None
+
+    if pnl is not None and pnl <= float(stop_loss_pct) and elapsed >= 1:
+        return True, "panic_only_hard_stop(%.2f%%<=%.2f%%)" % (pnl * 100.0, float(stop_loss_pct) * 100.0)
+    if pnl is not None and pnl >= float(take_profit_pct) and elapsed >= 1:
+        return True, "panic_only_take_profit(%.2f%%>=%.2f%%)" % (pnl * 100.0, float(take_profit_pct) * 100.0)
+    if elapsed >= int(max_hold_days):
+        return True, "panic_only_max_hold_%dd>=%dd" % (elapsed, int(max_hold_days))
+    if is_off and elapsed >= 1:
+        return True, "panic_only_regime_offensive_exit"
+    if breadth is not None and float(breadth) >= float(breadth_exit_pct) and elapsed >= 1:
+        return True, "panic_only_breadth_recovery(%.1f>=%.1f)" % (float(breadth), float(breadth_exit_pct))
+    return False, "panic_only_holding_%dd_of_%dd" % (elapsed, int(max_hold_days))
+
+
 def evaluate_rebalance_lock(
     lock_state,
     today_str,
@@ -593,19 +690,15 @@ def evaluate_rebalance_lock(
     live_prices,
     rebal_every_days=5,
     ma20_break_buffer=0.005,
+    open_gate="always",
+    panic_cooldown_days=2,
 ):
-    """判定今日是否受 5 日轮动锁保护，返回 `(should_rebalance, effective_targets, reason)`。
-
-    解锁条件（满足任意一条即允许调仓）：
-    1. 尚无有效锁状态或当前未持有任何目标白名单 ETF（首次建仓）；
-    2. 距上次调仓 >= `rebal_every_days`（默认 5 个交易日）；
-    3. 市场周期切换（如 `defensive <-> offensive` 或 `panic_triggered` 开关变化）；
-    4. 当前持有的核心白名单 ETF 跌破 MA20（含 `ma20_break_buffer` 容差，防止假突破抖动）。
-    """
+    """判定今日是否受 5 日轮动锁或高确定性休眠门禁保护，返回 `(should_rebalance, effective_targets, reason)`。"""
     state = lock_state or {}
-    last_date = str(state.get("last_rebal_date") or "")
+    last_date = str(state.get("last_rebal_date") or "")[:10]
     locked_regime = str(state.get("locked_regime") or "")
     locked_panic = bool(state.get("panic_triggered"))
+    gate_mode = str(open_gate or signal.get("open_gate") or "always").strip().lower()
 
     cur_regime = "offensive" if signal.get("is_offensive") else "defensive"
     cur_panic = bool(signal.get("panic_triggered"))
@@ -613,6 +706,55 @@ def evaluate_rebalance_lock(
         c for c, pos in (holdings or {}).items()
         if normalize_qmt_code(c) in ETF_UNIVERSE_META and int(pos.get("volume") or 0) >= 100
     ]
+
+    if gate_mode == "panic_only":
+        if held_etfs:
+            should_exit, exit_reason = evaluate_panic_only_exit(
+                state, today_str, signal, holdings, live_prices, max_hold_days=rebal_every_days
+            )
+            if should_exit:
+                return True, {}, exit_reason
+            held_locked_targets = {}
+            w_each = round(1.0 / len(held_etfs), 6)
+            for code in held_etfs:
+                qc = normalize_qmt_code(code)
+                t_info = dict((signal.get("universe_meta") or {}).get(qc) or {})
+                t_info["code"] = qc
+                t_info["name"] = t_info.get("name") or ETF_UNIVERSE_META.get(qc, {}).get("name", qc)
+                t_info["weight"] = w_each
+                t_info["entry_rule"] = "panic_rebound_30m"
+                held_locked_targets[qc] = t_info
+            return False, held_locked_targets, exit_reason
+
+        last_exit = str(state.get("last_panic_exit_date") or "")[:10]
+        if last_exit and count_weekdays_between(last_exit, today_str) < int(panic_cooldown_days):
+            return False, {}, "panic_only_cooldown_lock"
+        if signal.get("targets"):
+            return True, signal.get("targets") or {}, "unlock_panic_only_entry"
+        return False, {}, "panic_only_standby_cash"
+
+    if gate_mode == "panic_or_offensive":
+        if held_etfs and (state.get("locked_mode") == "panic" or locked_panic):
+            should_exit, exit_reason = evaluate_panic_only_exit(
+                state, today_str, signal, holdings, live_prices, max_hold_days=rebal_every_days
+            )
+            if should_exit:
+                return True, signal.get("targets") or {}, exit_reason
+            held_locked_targets = {}
+            w_each = round(1.0 / len(held_etfs), 6)
+            for code in held_etfs:
+                qc = normalize_qmt_code(code)
+                t_info = dict((signal.get("universe_meta") or {}).get(qc) or {})
+                t_info["code"] = qc
+                t_info["name"] = t_info.get("name") or ETF_UNIVERSE_META.get(qc, {}).get("name", qc)
+                t_info["weight"] = w_each
+                t_info["entry_rule"] = "panic_rebound_30m"
+                held_locked_targets[qc] = t_info
+            return False, held_locked_targets, exit_reason
+        if not (signal.get("targets") or {}):
+            if held_etfs:
+                return True, {}, "unlock_open_gate_exit_to_cash"
+            return False, {}, "open_gate_standby_cash"
 
     if not last_date or not held_etfs:
         return True, signal.get("targets") or {}, "unlock_initial_or_empty_holdings"
@@ -653,14 +795,19 @@ def evaluate_rebalance_lock(
     return False, held_locked_targets, "locked_within_%dd_of_%dd" % (days_elapsed, rebal_every_days)
 
 
-def build_renewed_lock_state(trade_date, signal, effective_targets=None, rebal_every_days=5):
-    """构造可序列化给 :8791 桥接服务的 5 日轮动锁最新状态（兼容 AR4.8 全周期续锁）。"""
+def build_renewed_lock_state(trade_date, signal, effective_targets=None, rebal_every_days=5, prev_lock_state=None):
+    """构造可序列化给 :8791 桥接服务的 5 日轮动锁最新状态（含冰点清仓冷却保护）。"""
     sig = signal or {}
+    prev = prev_lock_state or {}
     targets = effective_targets if effective_targets is not None else (sig.get("targets") or {})
+    exited_panic = (not targets) and (bool(prev.get("panic_triggered")) or prev.get("locked_mode") == "panic")
+    last_panic_exit = str(trade_date or "")[:10] if exited_panic else str(prev.get("last_panic_exit_date") or "")[:10]
     return {
         "last_rebal_date": str(trade_date or "")[:10],
         "locked_regime": "offensive" if sig.get("is_offensive") else "defensive",
         "panic_triggered": bool(sig.get("panic_triggered")),
+        "locked_mode": "panic" if (sig.get("panic_triggered") and targets) else "normal",
+        "last_panic_exit_date": last_panic_exit,
         "rebal_every_days": max(1, int(rebal_every_days)),
         "target_codes": sorted(list(targets.keys())),
         "updated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -907,6 +1054,7 @@ def build_rebalance_instructions(
                 "est_amount": round(vol * limit_px * (1.0 + float(fee_buffer_rate)), 2),
                 "target_weight_pct": round(float(tgt["weight"]) * 100.0, 2),
                 "ma20": round(float(tgt.get("ma20") or 0.0), 4),
+                "entry_rule": str(tgt.get("entry_rule") or "trend_above_ma20"),
                 "reason": tgt.get("reason") or "ar47_etf_rebalance",
                 "order_remark": remark,
                 "phase": phase_tag,

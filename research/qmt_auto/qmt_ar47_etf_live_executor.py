@@ -39,7 +39,13 @@ WECHAT_SOURCE = "qmt_ar47_auto"
 
 EXCLUDE_588_ETF = False          # 若券商因未开科创板权限拒绝 588000.SH，改 True 自动绕行
 EXCLUDE_159_CHINEXT_ETF = False
+OPEN_GATE = "always"             # always(全周期) | panic_only(平时空仓仅冰点出击) | panic_or_offensive
 PANIC_MIRROR_MODE = "DEFENSIVE_ONLY"  # DEFENSIVE_ONLY 或 PANIC_30_30_40
+PANIC_MAX_HOLD_DAYS = 5
+PANIC_HARD_STOP_PCT = -0.06
+PANIC_TAKE_PROFIT_PCT = 0.12
+PANIC_COOLDOWN_DAYS = 2
+PANIC_BREADTH_EXIT_PCT = 38.0
 HARD_MA20_GATE = True            # True=盘中 live_px < MA20 硬拦截；False=对齐 AR4.8 温和提醒
 MAX_CHASE_PCT = 0.015            # 相比参考价涨超 +1.5% 不追高
 REBAL_EVERY_DAYS = 5             # 5 日轮动锁
@@ -202,6 +208,7 @@ class RuntimeConfig(object):
     def __init__(self):
         self.exclude_588_etf = EXCLUDE_588_ETF
         self.exclude_159_chinext_etf = EXCLUDE_159_CHINEXT_ETF
+        self.open_gate = OPEN_GATE
         self.panic_mirror_mode = PANIC_MIRROR_MODE
         self.max_single_order_yuan = MAX_SINGLE_ORDER_YUAN
         self.max_daily_orders = MAX_DAILY_ORDERS
@@ -346,6 +353,7 @@ class OmsExecutor(object):
             "limit_price": float(order_dict["limit_price"]),
             "ref_price": float(order_dict.get("ref_price") or order_dict["limit_price"]),
             "ma20": float(order_dict.get("ma20") or 0.0),
+            "entry_rule": str(order_dict.get("entry_rule") or "trend_above_ma20"),
             "retry_count": 0,
             "status": "READY_TO_SUBMIT",
             "order_sys_id": "",
@@ -378,6 +386,7 @@ class OmsExecutor(object):
                 "limit_price": rec["limit_price"],
                 "ref_price": rec["ref_price"],
                 "ma20": rec["ma20"],
+                "entry_rule": rec.get("entry_rule") or "trend_above_ma20",
                 "order_remark": rec["active_remark"],
                 "base_remark": base_remark,
                 "retry_count": rec["retry_count"],
@@ -571,13 +580,41 @@ def _make_remark(trade_date, batch_seq, side, code, retry_idx=0):
     return ("AS_%s_%s_%s%s_R%d_%s" % (ymd[2:], str(batch_seq), s, c6, int(retry_idx), digest))[:32]
 
 
+def _build_panic_targets(univ, reason_txt):
+    scaled = []
+    for pc, pw in (("159915.SZ", 0.50), ("512100.SH", 0.50)):
+        if _check_symbol_permission(pc)[0]:
+            um = univ.get(pc, {})
+            scaled.append({
+                "code": pc,
+                "name": um.get("name") or ETF_UNIVERSE_META.get(pc, {}).get("name", pc),
+                "weight": pw,
+                "ma20": float(um.get("ma20") or 0.0),
+                "ref_price": 0.0,
+                "entry_rule": "panic_rebound_30m",
+                "reason": reason_txt,
+            })
+    tot = sum([x["weight"] for x in scaled])
+    if tot > 0.0:
+        for x in scaled:
+            x["weight"] = round(x["weight"] / tot, 6)
+    return scaled
+
+
 def _extract_signal(radar_doc, plan_doc=None):
     radar = radar_doc or {}
     er = radar.get("etf_radar") or {}
     plan = plan_doc or {}
+    gate_mode = str(CFG.open_gate or "always").strip().lower()
     regime = str(plan.get("regime") or radar.get("regime") or "defensive")
     is_off = bool(plan.get("is_offensive") if "is_offensive" in plan else radar.get("is_offensive"))
     panic = bool(plan.get("panic_triggered") if "panic_triggered" in plan else (er.get("panic_triggered") or radar.get("is_panic_ab_active")))
+    macro_dash = radar.get("macro_dashboard") or {}
+    raw_b = plan.get("breadth_pct") or radar.get("breadth_pct") or macro_dash.get("breadth_pct") or macro_dash.get("market_above_ma20_pct")
+    try:
+        breadth_pct = float(raw_b) if raw_b is not None else None
+    except (TypeError, ValueError):
+        breadth_pct = None
 
     univ = {}
     for u in er.get("universe") or []:
@@ -623,8 +660,16 @@ def _extract_signal(radar_doc, plan_doc=None):
                     "reason": str(item.get("reason") or ""),
                 })
 
+    if gate_mode == "panic_only":
+        targets_raw = _build_panic_targets(univ, "open_gate=panic_only 冰点30m出击") if (panic and not is_off) else []
+    elif gate_mode == "panic_or_offensive":
+        if panic and not is_off:
+            targets_raw = _build_panic_targets(univ, "open_gate=panic_or_offensive 冰点30m出击")
+        elif not is_off:
+            targets_raw = []
+
     existing = set([t["code"] for t in targets_raw])
-    if str(CFG.panic_mirror_mode).upper() == "PANIC_30_30_40" and (not is_off) and panic and not ("159915.SZ" in existing or "512100.SH" in existing):
+    if gate_mode == "always" and str(CFG.panic_mirror_mode).upper() == "PANIC_30_30_40" and (not is_off) and panic and not ("159915.SZ" in existing or "512100.SH" in existing):
         def_tot = sum([max(0.0, t["weight"]) for t in targets_raw])
         scaled = []
         for pc, pw in sorted(PANIC_MIRROR_WEIGHTS.items()):
@@ -667,6 +712,8 @@ def _extract_signal(radar_doc, plan_doc=None):
         "regime": regime,
         "is_offensive": is_off,
         "panic_triggered": panic,
+        "breadth_pct": breadth_pct,
+        "open_gate": gate_mode,
         "targets": target_by_code,
         "universe_meta": univ,
     }
@@ -751,15 +798,57 @@ def _local_fallback_signal(ContextInfo):
                     "reason": "断网全资产破位->十年国债",
                 }
 
+    gate_mode = str(CFG.open_gate or "always").strip().lower()
+    if gate_mode == "panic_only" or (gate_mode == "panic_or_offensive" and not is_off):
+        targets = {}
+
     return {
         "source": "qmt_local_fallback",
         "version": "AR4.7_LOCAL_FALLBACK",
         "regime": "offensive" if is_off else "defensive",
         "is_offensive": is_off,
         "panic_triggered": False,
+        "breadth_pct": None,
+        "open_gate": gate_mode,
         "targets": targets,
         "universe_meta": univ,
     }
+
+
+def _eval_panic_exit(state, today_str, signal, holdings, live_prices):
+    last_dt = str((state or {}).get("last_rebal_date") or "")[:10]
+    if not last_dt:
+        return True, "panic_only_untracked_exit"
+    elapsed = _count_weekdays(last_dt, today_str)
+    sig = signal or {}
+    breadth = sig.get("breadth_pct")
+    is_off = bool(sig.get("is_offensive"))
+
+    cost_sum = 0.0
+    mkt_sum = 0.0
+    for code, pos in (holdings or {}).items():
+        qc = _normalize_code(code)
+        vol = int((pos or {}).get("volume") or 0)
+        if qc not in ETF_UNIVERSE_META or vol < 100:
+            continue
+        op = float((pos or {}).get("open_price") or (pos or {}).get("cost_price") or 0.0)
+        px = float((live_prices or {}).get(qc) or (pos or {}).get("last_price") or 0.0)
+        if op > 0.0 and px > 0.0:
+            cost_sum += vol * op
+            mkt_sum += vol * px
+    pnl = ((mkt_sum / cost_sum) - 1.0) if cost_sum > 0.0 else None
+
+    if pnl is not None and pnl <= PANIC_HARD_STOP_PCT and elapsed >= 1:
+        return True, "panic_only_hard_stop(%.2f%%)" % (pnl * 100.0)
+    if pnl is not None and pnl >= PANIC_TAKE_PROFIT_PCT and elapsed >= 1:
+        return True, "panic_only_take_profit(%.2f%%)" % (pnl * 100.0)
+    if elapsed >= int(PANIC_MAX_HOLD_DAYS):
+        return True, "panic_only_max_hold_%dd" % elapsed
+    if is_off and elapsed >= 1:
+        return True, "panic_only_offensive_exit"
+    if breadth is not None and float(breadth) >= PANIC_BREADTH_EXIT_PCT and elapsed >= 1:
+        return True, "panic_only_breadth_exit:%.1f" % float(breadth)
+    return False, "panic_only_hold_%dd_of_%dd" % (elapsed, int(PANIC_MAX_HOLD_DAYS))
 
 
 def _evaluate_lock(lock_state, today_str, signal, holdings, live_prices):
@@ -767,10 +856,56 @@ def _evaluate_lock(lock_state, today_str, signal, holdings, live_prices):
     last_dt = str(state.get("last_rebal_date") or "")[:10]
     locked_reg = str(state.get("locked_regime") or "")
     locked_panic = bool(state.get("panic_triggered"))
+    gate_mode = str(CFG.open_gate or signal.get("open_gate") or "always").strip().lower()
     cur_reg = "offensive" if signal.get("is_offensive") else "defensive"
     cur_panic = bool(signal.get("panic_triggered"))
 
     held_etfs = [c for c, pos in (holdings or {}).items() if _normalize_code(c) in ETF_UNIVERSE_META and int(pos.get("volume") or 0) >= 100]
+
+    if gate_mode == "panic_only":
+        if held_etfs:
+            should_exit, reason = _eval_panic_exit(state, today_str, signal, holdings, live_prices)
+            if should_exit:
+                return True, {}, reason
+            held_targets = {}
+            w_each = round(1.0 / len(held_etfs), 6)
+            for code in held_etfs:
+                qc = _normalize_code(code)
+                t_info = dict((signal.get("universe_meta") or {}).get(qc) or {})
+                t_info["code"] = qc
+                t_info["name"] = t_info.get("name") or ETF_UNIVERSE_META.get(qc, {}).get("name", qc)
+                t_info["weight"] = w_each
+                t_info["entry_rule"] = "panic_rebound_30m"
+                held_targets[qc] = t_info
+            return False, held_targets, reason
+
+        last_exit = str(state.get("last_panic_exit_date") or "")[:10]
+        if last_exit and _count_weekdays(last_exit, today_str) < int(PANIC_COOLDOWN_DAYS):
+            return False, {}, "panic_only_cooldown_lock"
+        if signal.get("targets"):
+            return True, signal.get("targets") or {}, "unlock_panic_only_entry"
+        return False, {}, "panic_only_standby_cash"
+
+    if gate_mode == "panic_or_offensive":
+        if held_etfs and (state.get("locked_mode") == "panic" or locked_panic):
+            should_exit, reason = _eval_panic_exit(state, today_str, signal, holdings, live_prices)
+            if should_exit:
+                return True, signal.get("targets") or {}, reason
+            held_targets = {}
+            w_each = round(1.0 / len(held_etfs), 6)
+            for code in held_etfs:
+                qc = _normalize_code(code)
+                t_info = dict((signal.get("universe_meta") or {}).get(qc) or {})
+                t_info["code"] = qc
+                t_info["name"] = t_info.get("name") or ETF_UNIVERSE_META.get(qc, {}).get("name", qc)
+                t_info["weight"] = w_each
+                t_info["entry_rule"] = "panic_rebound_30m"
+                held_targets[qc] = t_info
+            return False, held_targets, reason
+        if not (signal.get("targets") or {}):
+            if held_etfs:
+                return True, {}, "unlock_open_gate_exit_to_cash"
+            return False, {}, "open_gate_standby_cash"
     if not last_dt or not held_etfs:
         return True, signal.get("targets") or {}, "unlock_initial_or_empty"
     if locked_reg and locked_reg != cur_reg:
@@ -948,6 +1083,7 @@ def _build_orders(total_assets, available_cash, holdings, targets, live_prices, 
                     "ref_price": round(px, 4),
                     "limit_price": lim,
                     "ma20": float(tgt.get("ma20") or 0.0),
+                    "entry_rule": str(tgt.get("entry_rule") or "trend_above_ma20"),
                     "order_remark": _make_remark(trade_date, batch_seq, "BUY", qc, 0),
                 }
                 ok_ks, ks_r = _validate_kill_switch(ord_d, OMS.daily_order_count, OMS.circuit_tripped)
@@ -1068,7 +1204,24 @@ def _send_fault_alert(cooldown_key, title, body):
         _log("[FAULT_ALERT_FAIL] %s" % exc)
 
 
-def _sync_bridge_state_from_host():
+def _apply_runtime_config(rc):
+    if not isinstance(rc, dict):
+        return
+    if "exclude_588_etf" in rc:
+        CFG.exclude_588_etf = bool(rc["exclude_588_etf"])
+    if rc.get("open_gate"):
+        CFG.open_gate = str(rc["open_gate"]).strip().lower()
+    if rc.get("panic_mirror_mode"):
+        CFG.panic_mirror_mode = str(rc["panic_mirror_mode"])
+    if rc.get("max_single_order_yuan"):
+        CFG.max_single_order_yuan = float(rc["max_single_order_yuan"])
+    if rc.get("max_daily_orders"):
+        CFG.max_daily_orders = int(rc["max_daily_orders"])
+    if "hard_ma20_gate" in rc:
+        CFG.hard_ma20_gate = bool(rc["hard_ma20_gate"])
+
+
+def _sync_bridge_state_from_host(cfg_only=False):
     global ACCOUNT_ID
     try:
         q_acct = "" if (not ACCOUNT_ID or ACCOUNT_ID == "YOUR_QMT_ACCOUNT_ID") else str(ACCOUNT_ID)
@@ -1079,23 +1232,17 @@ def _sync_bridge_state_from_host():
             resolved = str(rc.get("account_id") or doc.get("account_id") or "").strip()
             if (not ACCOUNT_ID or ACCOUNT_ID == "YOUR_QMT_ACCOUNT_ID") and resolved and resolved != "YOUR_QMT_ACCOUNT_ID":
                 ACCOUNT_ID = resolved
-            if "exclude_588_etf" in rc:
-                CFG.exclude_588_etf = bool(rc["exclude_588_etf"])
-            if rc.get("panic_mirror_mode"):
-                CFG.panic_mirror_mode = str(rc["panic_mirror_mode"])
-            if rc.get("max_single_order_yuan"):
-                CFG.max_single_order_yuan = float(rc["max_single_order_yuan"])
-            if rc.get("max_daily_orders"):
-                CFG.max_daily_orders = int(rc["max_daily_orders"])
-            if "hard_ma20_gate" in rc:
-                CFG.hard_ma20_gate = bool(rc["hard_ma20_gate"])
-            _RUNTIME["lock_state"] = dict(doc.get("lock_state") or {})
-            OMS.load_state(doc.get("oms_state"), _today_str())
-            _RUNTIME["state_loaded_from_bridge"] = True
+            _apply_runtime_config(rc)
+            if not cfg_only:
+                _RUNTIME["lock_state"] = dict(doc.get("lock_state") or {})
+                OMS.load_state(doc.get("oms_state"), _today_str())
+                _RUNTIME["state_loaded_from_bridge"] = True
             return True
     except Exception as exc:
-        _log("[BRIDGE_SYNC_WARN] 读取 :8791 状态失败（降级内存态）: %s" % exc)
-    OMS.reset_for_new_day(_today_str())
+        if not cfg_only:
+            _log("[BRIDGE_SYNC_WARN] 读取 :8791 状态失败（降级内存态）: %s" % exc)
+    if not cfg_only:
+        OMS.reset_for_new_day(_today_str())
     return False
 
 
@@ -1217,7 +1364,7 @@ def _execute_passorder(ContextInfo, child_order, live_prices):
 
     if side == "BUY":
         cur_px = float((live_prices or {}).get(qc) or child_order.get("ref_price") or lim)
-        ok_g, g_r = _check_buy_gate(cur_px, {"entry_rule": "trend_above_ma20", "ma20": child_order.get("ma20", 0.0), "ref_price": child_order.get("ref_price", 0.0)})
+        ok_g, g_r = _check_buy_gate(cur_px, {"entry_rule": str(child_order.get("entry_rule") or "trend_above_ma20"), "ma20": child_order.get("ma20", 0.0), "ref_price": child_order.get("ref_price", 0.0)})
         if not ok_g:
             rec = OMS.records_by_remark.get(child_order["base_remark"])
             if rec:
@@ -1285,6 +1432,8 @@ def run_executor_tick(ContextInfo, trigger_source="timer"):
     # 3. 每 SIGNAL_POLL_SEC 拉取大脑目标 + 检查 5 日轮动锁 + 注册今日意向批次
     if (now_ep - _RUNTIME["last_signal_epoch"]) >= SIGNAL_POLL_SEC or _RUNTIME["latest_signal"] is None:
         _RUNTIME["last_signal_epoch"] = now_ep
+        if _RUNTIME["state_loaded_from_bridge"]:
+            _sync_bridge_state_from_host(cfg_only=True)
         signal = None
         try:
             _, r_doc = _http_get_direct(AISTOCK_BASE_URL + "/api/g3/mining/ar3/radar", timeout_sec=12.0)
@@ -1336,7 +1485,7 @@ def run_executor_tick(ContextInfo, trigger_source="timer"):
                     OMS.batch_seq += 1
                     state_dirty = True
 
-    # 4. 先卖后买第二阶段：若卖单已全部终态，按实盘此刻最新 m_dAvailable 现算买单
+    # 4. 先卖后买第二阶段：若卖单已全部终态，按实盘此刻最新 m_dAvailable 现算买单（清空回现金则直接落盘完成）
     if _is_live_armed(ContextInfo) and _is_trading_window() and (not OMS.has_pending_sells()) and (not OMS.has_active_orders()):
         if _RUNTIME["sell_wave_started_date"] == today_str and _RUNTIME["buy_wave_done_date"] != today_str:
             eff_targets = _RUNTIME.get("latest_effective_targets") or {}
@@ -1347,6 +1496,9 @@ def run_executor_tick(ContextInfo, trigger_source="timer"):
                 _RUNTIME["buy_wave_done_date"] = today_str
                 OMS.batch_seq += 1
                 state_dirty = True
+            else:
+                _RUNTIME["buy_wave_done_date"] = today_str
+                state_dirty = True
 
     # 5. 提交允许发送的 READY_TO_SUBMIT 子单
     if _is_live_armed(ContextInfo) and _is_trading_window():
@@ -1354,14 +1506,23 @@ def run_executor_tick(ContextInfo, trigger_source="timer"):
             _execute_passorder(ContextInfo, child, live_prices)
             state_dirty = True
 
-    # 6. 实盘调仓完毕后原子续锁 5 日锁并上报对账快照
+    # 6. 实盘调仓完毕后原子续锁（含冰点清仓冷却期记录）并上报对账快照
     if _is_live_armed(ContextInfo) and _RUNTIME["buy_wave_done_date"] == today_str and (not OMS.has_active_orders()):
         if _RUNTIME["lock_renewed_date"] != today_str and _RUNTIME.get("latest_signal"):
             eff_t = _RUNTIME.get("latest_effective_targets") or {}
+            prev_lock = _RUNTIME.get("lock_state") or {}
+            exited_panic = (not eff_t) and (
+                bool(prev_lock.get("panic_triggered"))
+                or prev_lock.get("locked_mode") == "panic"
+                or (str(CFG.open_gate) == "panic_only" and _RUNTIME.get("sell_wave_started_date") == today_str)
+            )
+            last_panic_exit = today_str if exited_panic else str(prev_lock.get("last_panic_exit_date") or "")[:10]
             _RUNTIME["lock_state"] = {
                 "last_rebal_date": today_str,
                 "locked_regime": "offensive" if _RUNTIME["latest_signal"].get("is_offensive") else "defensive",
                 "panic_triggered": bool(_RUNTIME["latest_signal"].get("panic_triggered")),
+                "locked_mode": "panic" if (_RUNTIME["latest_signal"].get("panic_triggered") and eff_t) else "normal",
+                "last_panic_exit_date": last_panic_exit,
                 "rebal_every_days": REBAL_EVERY_DAYS,
                 "target_codes": sorted(list(eff_t.keys())),
                 "updated_at": _now_str(),
@@ -1391,6 +1552,8 @@ def run_executor_tick(ContextInfo, trigger_source="timer"):
     # 7. 每 60s 发送一次心跳
     if (now_ep - _RUNTIME["last_hb_epoch"]) >= HEARTBEAT_SEC:
         _RUNTIME["last_hb_epoch"] = now_ep
+        eff_t = _RUNTIME.get("latest_effective_targets") or {}
+        hb_status = "circuit_tripped" if OMS.circuit_tripped else ("standby_cash" if (str(CFG.open_gate) != "always" and not eff_t and not snap["holdings"]) else "ok")
         try:
             _http_post_direct(
                 BRIDGE_STUB_URL + "/qmt/heartbeat",
@@ -1401,8 +1564,8 @@ def run_executor_tick(ContextInfo, trigger_source="timer"):
                     "balance": snap["balance"],
                     "available": snap["available"],
                     "holdings_count": len(snap["holdings"]),
-                    "status": "circuit_tripped" if OMS.circuit_tripped else "ok",
-                    "detail": "trigger=%s daily_orders=%d" % (trigger_source, OMS.daily_order_count),
+                    "status": hb_status,
+                    "detail": "trigger=%s open_gate=%s daily_orders=%d" % (trigger_source, CFG.open_gate, OMS.daily_order_count),
                 },
                 timeout_sec=3.0,
             )

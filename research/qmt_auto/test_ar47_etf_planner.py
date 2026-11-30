@@ -610,3 +610,185 @@ def test_phase2_live_executor_e2e_sell_first_recalc_cancel_chase_and_circuit_bre
         mod.orderError_callback(ctx, SimpleNamespace(orderCode="159985.SZ", userOrderId=f"ERR_{i}"), "permission_denied")
     assert mod.OMS.circuit_tripped is True
     assert any(route == "/qmt/alert/fault" for route, _ in posted_routes)
+
+
+def test_open_gate_panic_only_standby_entry_hold_exit_and_cooldown() -> None:
+    """验证 open_gate=panic_only / panic_or_offensive 的休眠、冰点入场豁免MA20、T+1锁仓、T+5/止损清仓与2日冷却。"""
+    cfg = planner.KillSwitchConfig()
+    radar_bal = {
+        "version": "AR4.8",
+        "regime": "balanced",
+        "is_offensive": False,
+        "etf_radar": {
+            "panic_triggered": False,
+            "targets": [{"ts_code": "511260.SH", "name": "十年国债ETF", "ma20": 135.9, "live_price": 136.0, "basket_weight_pct": 100.0}],
+            "universe": [
+                {"code": "159915", "name": "创业板ETF", "asset_class": "cn_broad", "ma20": 2.65, "above_ma20": False},
+                {"code": "512100", "name": "中证1000ETF", "asset_class": "cn_broad", "ma20": 2.65, "above_ma20": False},
+            ],
+        },
+    }
+    sig_bal = planner.extract_signal_from_aistock(radar_bal, cfg=cfg, open_gate="panic_only")
+    assert sig_bal["targets"] == {}
+    rebal0, eff0, reason0 = planner.evaluate_rebalance_lock({}, "2026-12-01", sig_bal, {}, {"159915.SZ": 2.50}, open_gate="panic_only")
+    assert rebal0 is False and eff0 == {} and reason0 == "panic_only_standby_cash"
+
+    # 仅在 panic_or_offensive 下 balanced 同样空仓待命，转 offensive 才出击
+    sig_po_bal = planner.extract_signal_from_aistock(radar_bal, cfg=cfg, open_gate="panic_or_offensive")
+    assert sig_po_bal["targets"] == {}
+
+    # 极端冰点触发：即使低于 MA20 仍允许买入 159915.SZ + 512100.SH 各 50%
+    radar_panic = dict(radar_bal)
+    radar_panic["etf_radar"] = dict(radar_bal["etf_radar"], panic_triggered=True)
+    sig_panic = planner.extract_signal_from_aistock(radar_panic, cfg=cfg, open_gate="panic_only")
+    assert sorted(sig_panic["targets"].keys()) == ["159915.SZ", "512100.SH"]
+    assert sig_panic["targets"]["159915.SZ"]["entry_rule"] == "panic_rebound_30m"
+    plan_entry = planner.build_rebalance_instructions(
+        20000.0, 20000.0, {}, sig_panic["targets"], {"159915.SZ": 2.50, "512100.SH": 2.50},
+        cfg=cfg, trade_date="2026-12-02", hard_ma20_gate=True,
+    )
+    assert len(plan_entry["immediate_buy_orders"]) == 2
+
+    # T+1 /radar 变回 balanced(panic=False) -> 仍在 5 日窗口且未触发止损，必须继续锁仓持有
+    lock_entry = planner.build_renewed_lock_state("2026-12-02", sig_panic, sig_panic["targets"])
+    held = {
+        "159915.SZ": {"volume": 3900, "can_use": 3900, "open_price": 2.50},
+        "512100.SH": {"volume": 3900, "can_use": 3900, "open_price": 2.50},
+    }
+    rebal_t1, eff_t1, reason_t1 = planner.evaluate_rebalance_lock(
+        lock_entry, "2026-12-03", sig_bal, held, {"159915.SZ": 2.52, "512100.SH": 2.51}, open_gate="panic_only"
+    )
+    assert rebal_t1 is False and set(eff_t1.keys()) == {"159915.SZ", "512100.SH"} and "panic_only_holding" in reason_t1
+
+    # 触发 -6% 硬止损 -> 立刻解锁清仓回 100% 现金
+    rebal_sl, eff_sl, reason_sl = planner.evaluate_rebalance_lock(
+        lock_entry, "2026-12-03", sig_bal, held, {"159915.SZ": 2.33, "512100.SH": 2.34}, open_gate="panic_only"
+    )
+    assert rebal_sl is True and eff_sl == {} and "hard_stop" in reason_sl
+
+    # 满 5 个交易日（12-02 -> 12-09 经过 5 个工作日）-> 清仓并记录冷却锁，T+1日内禁止重复入场
+    rebal_t5, eff_t5, reason_t5 = planner.evaluate_rebalance_lock(
+        lock_entry, "2026-12-09", sig_bal, held, {"159915.SZ": 2.55, "512100.SH": 2.55}, open_gate="panic_only"
+    )
+    assert rebal_t5 is True and eff_t5 == {} and "max_hold" in reason_t5
+    lock_after_exit = planner.build_renewed_lock_state("2026-12-09", sig_bal, {}, prev_lock_state=lock_entry)
+    assert lock_after_exit["last_panic_exit_date"] == "2026-12-09"
+    rebal_cd, eff_cd, reason_cd = planner.evaluate_rebalance_lock(
+        lock_after_exit, "2026-12-10", sig_panic, {}, {"159915.SZ": 2.50, "512100.SH": 2.50}, open_gate="panic_only"
+    )
+    assert rebal_cd is False and eff_cd == {} and reason_cd == "panic_only_cooldown_lock"
+
+
+def test_phase2_executor_open_gate_panic_only_e2e(monkeypatch) -> None:
+    """验证阶段二执行器在 open_gate=panic_only 下：平时空仓休眠、冰点豁免MA20买入、到期清仓并续写冷却锁。"""
+    import datetime as dt_mod
+
+    mod = _load_executor_module()
+    now_holder = {"ts": 1796090000.0}  # 2026-12-01 工作日盘中
+
+    class _FakeDt(dt_mod.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt_mod.datetime.fromtimestamp(now_holder["ts"])
+
+    pass_calls = []
+    posted = []
+    radar_state = {
+        "version": "AR4.8",
+        "regime": "balanced",
+        "is_offensive": False,
+        "etf_radar": {
+            "panic_triggered": False,
+            "targets": [{"ts_code": "511260.SH", "name": "十年国债ETF", "ma20": 135.9, "live_price": 136.0, "basket_weight_pct": 100.0}],
+            "universe": [
+                {"code": "159915", "name": "创业板ETF", "asset_class": "cn_broad", "ma20": 2.65, "above_ma20": False},
+                {"code": "512100", "name": "中证1000ETF", "asset_class": "cn_broad", "ma20": 2.65, "above_ma20": False},
+            ],
+        },
+    }
+    broker_state = {"available": 20000.0, "holdings": {}, "orders": [], "deals": []}
+
+    persisted_lock = {}
+
+    def _fake_get(url, timeout_sec=5.0):
+        if "/qmt/state" in url:
+            return 200, {"ok": True, "account_id": "8890729932", "lock_state": dict(persisted_lock), "oms_state": {}, "runtime_config": {"open_gate": "panic_only", "hard_ma20_gate": True}}
+        if "/rebalance-plan" in url:
+            return 200, {}
+        return 200, radar_state
+
+    def _fake_post(url, payload, timeout_sec=5.0):
+        route = "/" + url.split(":8791/", 1)[-1].split(":8789/", 1)[-1]
+        if route == "/qmt/state" and isinstance(payload.get("lock_state"), dict):
+            persisted_lock.clear()
+            persisted_lock.update(payload["lock_state"])
+        posted.append((route, payload))
+        return 200, {"ok": True}
+
+    def _fake_detail(acct, atype, dtype):
+        if dtype == "ACCOUNT":
+            return [SimpleNamespace(m_dBalance=20000.0, m_dAvailable=broker_state["available"], m_dAssetBalance=20000.0)]
+        if dtype == "POSITION":
+            return [SimpleNamespace(m_strInstrumentID=k.split(".")[0], m_strInstrumentName=k, m_nVolume=v["volume"], m_nCanUseVolume=v["can_use"], m_dOpenPrice=v["open_price"], m_dLastPrice=2.50) for k, v in broker_state["holdings"].items()]
+        return broker_state["orders"] if dtype == "ORDER" else broker_state["deals"]
+
+    def _fake_pass(op, ot, acct, code, pt, lp, shares, sn, qt, remark, ctx):
+        pass_calls.append({"op": op, "code": code, "shares": shares, "remark": remark})
+
+    class _Ctx(object):
+        do_back_test = False
+        def is_last_bar(self): return True
+        def set_account(self, a): pass
+        def set_universe(self, u): pass
+        def run_time(self, *a): pass
+        def get_market_data_ex(self, *a, **k): return {"159915.SZ": {"close": [2.65] * 25}, "512100.SH": {"close": [2.65] * 25}}
+        def get_full_tick(self, codes): return {"159915.SZ": {"lastPrice": 2.50}, "512100.SH": {"lastPrice": 2.50}}
+
+    monkeypatch.setattr(mod.datetime, "datetime", _FakeDt)
+    monkeypatch.setattr(mod, "DRY_RUN", False)
+    monkeypatch.setattr(mod, "ARM_LIVE_TRADING", True)
+    monkeypatch.setattr(mod, "_is_trading_window", lambda: True)
+    monkeypatch.setattr(mod, "_http_get_direct", _fake_get)
+    monkeypatch.setattr(mod, "_http_post_direct", _fake_post)
+    monkeypatch.setattr(mod, "get_trade_detail_data", _fake_detail, raising=False)
+    monkeypatch.setattr(mod, "passorder", _fake_pass, raising=False)
+
+    ctx = _Ctx()
+    mod.init(ctx)
+    assert mod.CFG.open_gate == "panic_only"
+
+    # 1. balanced 下保持 100% 空仓休眠，上报 standby_cash 心跳
+    mod.run_executor_tick(ctx, trigger_source="standby")
+    assert pass_calls == []
+    hbs = [pl for r, pl in posted if r == "/qmt/heartbeat"]
+    assert hbs and hbs[-1]["status"] == "standby_cash" and "open_gate=panic_only" in hbs[-1]["detail"]
+
+    # 2. 次日触发冰点 30m -> 豁免 MA20 硬拦截买入 159915.SZ + 512100.SH
+    now_holder["ts"] += 86400.0
+    radar_state["etf_radar"]["panic_triggered"] = True
+    mod.run_executor_tick(ctx, trigger_source="panic_entry")
+    assert len(pass_calls) == 2 and sorted([c["code"] for c in pass_calls]) == ["159915.SZ", "512100.SH"]
+
+    # 模拟买入成交并跨 5 个工作日（+7 自然日 = +5 工作日）后到期清仓回 100% 现金
+    buy_remarks = {c["remark"] for c in pass_calls if c["op"] == 23}
+    broker_state["holdings"] = {
+        "159915.SZ": {"volume": 3900, "can_use": 3900, "open_price": 2.50},
+        "512100.SH": {"volume": 3900, "can_use": 3900, "open_price": 2.50},
+    }
+    broker_state["orders"] = [SimpleNamespace(m_strRemark=r, m_strOrderSysID=f"B_{i}", m_nBusinessVol=3900, m_nOrderStatus=56) for i, r in enumerate(buy_remarks)]
+    now_holder["ts"] += 15.0
+    mod.run_executor_tick(ctx, trigger_source="sync_buy_done")
+    assert persisted_lock.get("last_rebal_date") == "2026-12-02" and persisted_lock.get("locked_mode") == "panic"
+    now_holder["ts"] += 7 * 86400.0
+    radar_state["etf_radar"]["panic_triggered"] = False
+    mod.run_executor_tick(ctx, trigger_source="panic_exit")
+    sells = [c for c in pass_calls if c["op"] == 24]
+    assert len(sells) == 2
+    sell_remarks = {c["remark"] for c in sells}
+    broker_state["holdings"] = {}
+    broker_state["orders"] = [SimpleNamespace(m_strRemark=r, m_strOrderSysID=f"S_{i}", m_nBusinessVol=3900, m_nOrderStatus=56) for i, r in enumerate(sell_remarks)]
+    now_holder["ts"] += 15.0
+    mod.run_executor_tick(ctx, trigger_source="confirm_cash_exit")
+    lock_posts = [pl["lock_state"] for r, pl in posted if r == "/qmt/state" and "lock_state" in pl]
+    assert lock_posts and lock_posts[-1]["target_codes"] == [] and lock_posts[-1]["last_panic_exit_date"] == "2026-12-09"
+

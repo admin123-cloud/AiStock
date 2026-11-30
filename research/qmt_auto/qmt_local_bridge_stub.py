@@ -233,6 +233,7 @@ class QmtBridgeStateService(object):
             oms_state = _read_json_optional(self.base_dir / f"oms_state_{acct_key}.json") or {}
             safe_cfg = {
                 "account_id": resolved_acct,
+                "open_gate": str(cfg_doc.get("open_gate") or "always"),
                 "exclude_588_etf": bool(cfg_doc.get("exclude_588_etf", False)),
                 "panic_mirror_mode": str(cfg_doc.get("panic_mirror_mode") or "DEFENSIVE_ONLY"),
                 "max_single_order_yuan": float(cfg_doc.get("max_single_order_yuan") or 120000.0),
