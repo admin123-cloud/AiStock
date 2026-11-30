@@ -284,31 +284,11 @@ def _find_owned_windows(owner: int, *, cls: Optional[str] = None) -> list[int]:
 
 
 def _bring_to_front(hwnd: int) -> None:
+    """零抢前台安全准备：仅在最小化时以 SW_SHOWNOACTIVATE(4) 后台展开，严禁 SetForegroundWindow。"""
     _require_windows()
     root = _root(hwnd)
-    foreground = int(USER32.GetForegroundWindow())
-    foreground_thread = int(USER32.GetWindowThreadProcessId(foreground, None)) if foreground else 0
-    target_thread = int(USER32.GetWindowThreadProcessId(root, None))
-    attached = bool(foreground_thread and target_thread and foreground_thread != target_thread)
-    if attached:
-        USER32.AttachThreadInput(foreground_thread, target_thread, True)
-    USER32.ShowWindow(root, SW_RESTORE)
-    USER32.ShowWindow(root, SW_SHOW)
-    USER32.AllowSetForegroundWindow(ASFW_ANY)
-    USER32.SetWindowPos(
-        root,
-        HWND_TOP,
-        0,
-        0,
-        0,
-        0,
-        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-    )
-    USER32.BringWindowToTop(root)
-    USER32.SetForegroundWindow(root)
-    USER32.SetFocus(root)
-    if attached:
-        USER32.AttachThreadInput(foreground_thread, target_thread, False)
+    if USER32.IsIconic(root):
+        USER32.ShowWindow(root, 4)  # SW_SHOWNOACTIVATE
 
 
 def _last_win32_error() -> int:
@@ -326,7 +306,7 @@ def _make_lparam(x: int, y: int) -> int:
 
 
 def _post_client_click(hwnd: int, client_x: int, client_y: int) -> bool:
-    """免物理指针回退点击：通过 PostMessageW 投递客户区左键按下/抬起，避免 RDP 最小化或非活动桌面下 SetCursorPos 失败阻塞。"""
+    """纯后台消息点击：通过 PostMessageW 投递客户区左键按下/抬起（零 SetCursorPos、零抢前台）。"""
     if not hwnd or USER32 is None or not hasattr(USER32, "PostMessageW"):
         return False
     lparam = _make_lparam(client_x, client_y)
@@ -336,64 +316,29 @@ def _post_client_click(hwnd: int, client_x: int, client_y: int) -> bool:
     return ok_down and ok_up
 
 
-def _set_cursor_with_retry(x: int, y: int, *, attempts: int = 3, delay: float = 0.2) -> tuple[bool, int]:
-    """带短重试的 SetCursorPos，返回 (是否成功, 最后一次 Win32 错误码)。"""
-    last_err = 0
-    for idx in range(max(1, attempts)):
-        if USER32.SetCursorPos(int(x), int(y)):
-            return True, 0
-        last_err = _last_win32_error()
-        if idx + 1 < attempts:
-            time.sleep(delay)
-    return False, last_err
-
-
 def _click_window(hwnd: int) -> None:
-    """免抢鼠标优先：默认直接向精确目标 hwnd 投递 PostMessageW 客户区点击（零 SetCursorPos、零抢前台焦点）；
-    仅当 PostMessageW 失败时，才退回前台防遮挡校验 + 物理鼠标点击兜底。"""
+    """纯后台 PostMessageW 点击（严禁回退 SetCursorPos/mouse_event/SetForegroundWindow，失败直接上抛双告警）。"""
     _require_windows()
     left, top, right, bottom = _rect(hwnd)
     cx = max(1, (right - left) // 2)
     cy = max(1, (bottom - top) // 2)
     if _post_client_click(hwnd, cx, cy):
         return
-    # 兜底：若 PostMessageW 不可用/失败，再抬升前台做防遮挡校验后走物理鼠标
-    _bring_to_front(hwnd)
-    x = (left + right) // 2
-    y = (top + bottom) // 2
-    hit = _window_from_point(x, y)
-    if not hit or _root(hit) != _root(hwnd):
-        raise TdxAutomationError(
-            f"click target is covered by another window: target={hwnd} hit={hit}"
-        )
-    ok, err = _set_cursor_with_retry(x, y)
-    if ok:
-        time.sleep(0.08)
-        USER32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-        USER32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-        return
     raise TdxAutomationError(
-        f"SetCursorPos failed for hwnd={hwnd} (win32_err={err}) and message-click failed"
+        f"background PostMessageW click failed for hwnd={hwnd} (win32_err={_last_win32_error()})"
     )
 
 
 def _click_point(x: int, y: int, *, fallback_hwnd: Optional[int] = None) -> None:
-    """免抢鼠标优先：提供目标 hwnd 时直接走 PostMessageW 后台客户区点击，失败再回退物理鼠标。"""
+    """纯后台 PostMessageW 坐标点击（严禁回退物理鼠标，无目标 hwnd 或投递失败直接上抛双告警）。"""
     _require_windows()
     if fallback_hwnd:
-        try:
-            f_left, f_top, _f_right, _f_bottom = _rect(int(fallback_hwnd))
-            if _post_client_click(int(fallback_hwnd), int(x) - f_left, int(y) - f_top):
-                return
-        except Exception:  # noqa: BLE001
-            pass
-    ok, err = _set_cursor_with_retry(int(x), int(y))
-    if ok:
-        time.sleep(0.08)
-        USER32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-        USER32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-        return
-    raise TdxAutomationError(f"SetCursorPos failed for ({x},{y}) (win32_err={err})")
+        f_left, f_top, _f_right, _f_bottom = _rect(int(fallback_hwnd))
+        if _post_client_click(int(fallback_hwnd), int(x) - f_left, int(y) - f_top):
+            return
+    raise TdxAutomationError(
+        f"background PostMessageW click failed for ({x},{y}) hwnd={fallback_hwnd} (win32_err={_last_win32_error()})"
+    )
 
 
 def _deepest_child_at_screen_point(root_hwnd: int, x: int, y: int) -> int:

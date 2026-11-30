@@ -39,19 +39,17 @@ def test_click_window_prefers_zero_mouse_postmessage(monkeypatch):
     assert posted[1][0] == 42 and posted[1][1] == tdx.WM_LBUTTONUP
 
 
-def test_click_window_still_rejects_covered_target_on_physical_fallback(monkeypatch):
+def test_click_window_fail_closed_without_physical_fallback(monkeypatch):
     class FakeUser32:
         def PostMessageW(self, hwnd, msg, wparam, lparam):
             return 0
 
     monkeypatch.setattr(tdx, "IS_WINDOWS", True)
     monkeypatch.setattr(tdx, "USER32", FakeUser32())
-    monkeypatch.setattr(tdx, "_bring_to_front", lambda _: None)
     monkeypatch.setattr(tdx, "_rect", lambda _: (100, 200, 180, 240))
-    monkeypatch.setattr(tdx, "_window_from_point", lambda x, y: 99)
-    monkeypatch.setattr(tdx, "_root", lambda hwnd: hwnd)
+    monkeypatch.setattr(tdx, "_last_win32_error", lambda: 5)
 
-    with pytest.raises(tdx.TdxAutomationError, match="covered"):
+    with pytest.raises(tdx.TdxAutomationError, match="background PostMessageW click failed"):
         tdx._click_window(42)
 
 
