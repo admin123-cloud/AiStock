@@ -618,18 +618,13 @@ def _ensure_restored(hwnd: int) -> bool:
 
 
 def _activate_window_safe(hwnd: int) -> None:
-    """将目标交易面板恢复并置前（兼容 RDP 前台锁）。"""
+    """零抢前台安全窗口准备：仅在最小化时以 SW_SHOWNOACTIVATE(4) 后台展开，严禁 SetForegroundWindow。"""
     try:
-        from host_bridges import ths_read_account_task as ths_boot
-
-        ths_boot._activate_and_raise_window(int(hwnd))
+        if _is_iconic(int(hwnd)):
+            _show_window(int(hwnd), 4)  # SW_SHOWNOACTIVATE
+            time.sleep(0.2)
     except Exception:
-        _show_window(int(hwnd), 9)
-        try:
-            _user32().SetForegroundWindow(int(hwnd))
-        except Exception:
-            pass
-    time.sleep(0.2)
+        pass
 
 
 # ===================================================================
@@ -822,31 +817,25 @@ def _win32_find_order_edits(hwnd: int) -> dict[str, int]:
 
 
 def _select_nav_item(app: Application, side: str, hwnd: Optional[int] = None) -> Optional[str]:
-    """切换到买入[F1]/卖出[F2]页签：优先置前并发送 F1/F2 热键（毫秒级且零 UIA 遍历卡死），
-    再通过检查 1032/1033/1034 可见性自证；未命中才回退 UIA TreeItem。绝不点提交。"""
+    """切换到买入[F1]/卖出[F2]页签：纯后台 PostMessageW(F1/F2) 或 UIA TreeItem.select()，零抢焦点、零 send_keys。"""
     text = "买入[F1]" if side == "buy" else "卖出[F2]"
-    hotkey = "{F1}" if side == "buy" else "{F2}"
+    vk_hotkey = 0x70 if side == "buy" else 0x71  # VK_F1 / VK_F2
     last_err: Optional[str] = None
 
-    # 1. 优先置前 + 发送 F1 / F2 热键（快速稳定，不触发 Chromium/WebView UIA 遍历卡顿）
-    try:
-        if hwnd:
+    # 1. 纯后台向交易面板投递 F1 / F2 窗口消息（零抢焦点、零物理键击）
+    if hwnd:
+        try:
             _activate_window_safe(int(hwnd))
-        from pywinauto.keyboard import send_keys
+            u32 = _user32()
+            u32.PostMessageW(int(hwnd), _WM_KEYDOWN, vk_hotkey, 1)
+            u32.PostMessageW(int(hwnd), _WM_KEYUP, vk_hotkey, 0xC0000001)
+            time.sleep(0.45)
+            if len(_win32_find_order_edits(int(hwnd))) == 3:
+                return None
+        except Exception as e:
+            last_err = f"后台 PostMessageW({text}) 切换失败: {e}"
 
-        send_keys(hotkey)
-        time.sleep(0.55)
-        if not hwnd or len(_win32_find_order_edits(int(hwnd))) == 3:
-            return None
-        # 再补一次热键（应对首次仅激活面板聚焦）
-        send_keys(hotkey)
-        time.sleep(0.55)
-        if len(_win32_find_order_edits(int(hwnd))) == 3:
-            return None
-    except Exception as e:
-        last_err = f"热键 {hotkey} 切换失败: {e}"
-
-    # 2. 兜底：UIA TreeItem 选择
+    # 2. 纯后台 UIA TreeItem 选择（零抢焦点）
     try:
         dlg = app.window(handle=hwnd) if hwnd else app.window(title=PANEL_TITLE)
         item = dlg.child_window(title=text, control_type="TreeItem")
@@ -854,7 +843,7 @@ def _select_nav_item(app: Application, side: str, hwnd: Optional[int] = None) ->
         time.sleep(NAV_SELECT_WAIT_SEC)
         return None
     except Exception as e:
-        return f"{last_err or '热键未渲染表单'}; TreeItem {text!r} 回退失败: {e}"
+        return f"{last_err or '后台热键未渲染表单'}; UIA TreeItem {text!r} 失败: {e}"
 
 
 # ===================================================================
@@ -996,35 +985,10 @@ def _win32_read_edit_any(edit_hwnd: int) -> str:
     return _win32_text(edit_hwnd).strip()
 
 
-def _win32_focus_edit(edit_hwnd: int, root_hwnd: Optional[int] = None, *, real_click: bool = True) -> None:
-    """真·跨线程焦点落框（AttachThreadInput + SetFocus + 点击右缘），绝不触发回车或提交按钮。"""
-    u32 = _user32()
-    try:
-        if root_hwnd:
-            _activate_window_safe(int(root_hwnd))
-        cur_tid = int(ctypes.windll.kernel32.GetCurrentThreadId())
-        tgt_tid = int(u32.GetWindowThreadProcessId(int(edit_hwnd), None))
-        attached = bool(cur_tid and tgt_tid and cur_tid != tgt_tid and u32.AttachThreadInput(cur_tid, tgt_tid, True))
-        try:
-            u32.SetFocus(int(edit_hwnd))
-        finally:
-            if attached:
-                u32.AttachThreadInput(cur_tid, tgt_tid, False)
-        if real_click:
-            left, top, right, bottom = _win32_rect(edit_hwnd)
-            if right > left and bottom > top:
-                try:
-                    from scripts import ths_client as tc
-
-                    # 点击输入框偏右位置，便于随后 END + Backspace 清空
-                    cx = max(2.0, (right - left) - 6.0)
-                    cy = (bottom - top) / 2.0
-                    tc._yh_click_window(int(edit_hwnd), [cx, cy])
-                    time.sleep(0.05)
-                except Exception:
-                    pass
-    except Exception:
-        pass
+def _win32_focus_edit(edit_hwnd: int, root_hwnd: Optional[int] = None, *, real_click: bool = False) -> None:
+    """零抢前台安全准备：仅确保父窗未最小化，严禁 SetForegroundWindow / SetFocus / 物理鼠标点击。"""
+    if root_hwnd:
+        _activate_window_safe(int(root_hwnd))
 
 
 def _win32_type_single_edit(
@@ -1032,9 +996,9 @@ def _win32_type_single_edit(
     value: str,
     *,
     root_hwnd: Optional[int] = None,
-    prefer_wm_char: bool = False,
+    prefer_wm_char: bool = True,
 ) -> Optional[str]:
-    """对同花顺防木马安全 Edit 执行「单次洁净清空 + 单次精准键入」（绝不双写拼接、绝不按回车）。"""
+    """纯后台 Win32 消息填入（EM_SETSEL + WM_CLEAR + WM_CHAR + EN_UPDATE/EN_CHANGE），零抢焦点、零 send_keys。"""
     val = str(value)
     u32 = _user32()
     cid = _win32_ctrl_id(edit_hwnd)
@@ -1045,41 +1009,26 @@ def _win32_type_single_edit(
             u32.SendMessageW(int(parent), _WM_COMMAND, (_EN_UPDATE << 16) | (cid & 0xFFFF), int(edit_hwnd))
             u32.SendMessageW(int(parent), _WM_COMMAND, (_EN_CHANGE << 16) | (cid & 0xFFFF), int(edit_hwnd))
 
-    if prefer_wm_char:
-        try:
-            _win32_focus_edit(edit_hwnd, root_hwnd=root_hwnd, real_click=False)
-            u32.SendMessageW(int(edit_hwnd), _EM_SETSEL, 0, -1)
-            u32.SendMessageW(int(edit_hwnd), _WM_CLEAR, 0, 0)
-            u32.SendMessageW(int(edit_hwnd), _WM_KEYDOWN, _VK_END, 1)
-            for _ in range(12):
-                u32.SendMessageW(int(edit_hwnd), _WM_KEYDOWN, _VK_BACK, 1)
-                u32.SendMessageW(int(edit_hwnd), _WM_KEYUP, _VK_BACK, 1)
-            u32.SendMessageW(int(edit_hwnd), _WM_KEYDOWN, _VK_HOME, 1)
-            for _ in range(12):
-                u32.SendMessageW(int(edit_hwnd), _WM_KEYDOWN, _VK_DELETE, 1)
-                u32.SendMessageW(int(edit_hwnd), _WM_KEYUP, _VK_DELETE, 1)
-            for ch in val:
-                u32.SendMessageW(int(edit_hwnd), _WM_CHAR, ord(ch), 1)
-                time.sleep(0.02)
-            _notify_parent()
-            time.sleep(0.08)
-            return None
-        except Exception as exc:
-            return f"WM_CHAR 填入 {val!r} 失败: {exc}"
-
     try:
-        _win32_focus_edit(edit_hwnd, root_hwnd=root_hwnd, real_click=True)
-        from pywinauto.keyboard import send_keys
-
-        # MFC 单行 CEdit 忽略 Ctrl+A，使用 END + 12xBackSpace + HOME + 12xDelete 100% 彻底清空
-        send_keys("{END}{BACKSPACE 12}{HOME}{DELETE 12}", pause=0.008)
-        time.sleep(0.05)
-        send_keys(val, pause=0.025, with_spaces=False)
+        _win32_focus_edit(edit_hwnd, root_hwnd=root_hwnd, real_click=False)
+        u32.SendMessageW(int(edit_hwnd), _EM_SETSEL, 0, -1)
+        u32.SendMessageW(int(edit_hwnd), _WM_CLEAR, 0, 0)
+        u32.SendMessageW(int(edit_hwnd), _WM_KEYDOWN, _VK_END, 1)
+        for _ in range(12):
+            u32.SendMessageW(int(edit_hwnd), _WM_KEYDOWN, _VK_BACK, 1)
+            u32.SendMessageW(int(edit_hwnd), _WM_KEYUP, _VK_BACK, 1)
+        u32.SendMessageW(int(edit_hwnd), _WM_KEYDOWN, _VK_HOME, 1)
+        for _ in range(12):
+            u32.SendMessageW(int(edit_hwnd), _WM_KEYDOWN, _VK_DELETE, 1)
+            u32.SendMessageW(int(edit_hwnd), _WM_KEYUP, _VK_DELETE, 1)
+        for ch in val:
+            u32.SendMessageW(int(edit_hwnd), _WM_CHAR, ord(ch), 1)
+            time.sleep(0.02)
+        _notify_parent()
         time.sleep(0.08)
         return None
     except Exception as exc:
-        logger.info("真焦点键入异常（回退 WM_CHAR）: %s", exc)
-        return _win32_type_single_edit(edit_hwnd, val, root_hwnd=root_hwnd, prefer_wm_char=True)
+        return f"纯后台 WM_CHAR 填入 {val!r} 失败: {exc}"
 
 
 def _find_edit_controls(app: Application, hwnd: Optional[int] = None) -> Optional[list]:
@@ -1161,8 +1110,8 @@ def _identify_edits(edits: list) -> dict[str, Any]:
     return labeled
 
 
-def _fill_edit(edit, value: str, *, use_keyboard_fallback: bool = True) -> Optional[str]:
-    """清空+填入；优先 UIA set_edit_text，若读回不符再走焦点 Ctrl+A 键入（绝不按回车）。"""
+def _fill_edit(edit, value: str, *, use_keyboard_fallback: bool = False) -> Optional[str]:
+    """纯后台 UIA set_edit_text 填入；严禁回退 set_focus/send_keys，失败直接报错触发双告警。"""
     try:
         edit.set_edit_text("")
         time.sleep(0.08)
@@ -1171,25 +1120,9 @@ def _fill_edit(edit, value: str, *, use_keyboard_fallback: bool = True) -> Optio
         cur = _read_edit_value(edit).strip()
         if cur == value or (value.replace(".", "").isdigit() and cur and abs(float(cur) - float(value)) <= 1e-4):
             return None
+        return f"纯后台 UIA 填入 {value!r} 后读回不符（got={cur!r}）"
     except Exception as e:
-        if not use_keyboard_fallback:
-            return f"填入 {value!r} 失败: {e}"
-
-    if not use_keyboard_fallback:
-        return f"填入 {value!r} 后读回不符"
-
-    try:
-        edit.set_focus()
-        time.sleep(0.08)
-        from pywinauto.keyboard import send_keys
-
-        send_keys("^a{BACKSPACE}")
-        time.sleep(0.06)
-        send_keys(value, with_spaces=False)
-        time.sleep(0.12)
-        return None
-    except Exception as e:
-        return f"键盘回退填入 {value!r} 失败: {e}"
+        return f"纯后台 UIA 填入 {value!r} 失败: {e}"
 
 
 def _format_price_str(code: str, price: float) -> str:
@@ -1508,10 +1441,7 @@ def _confirm_order_dialog(app) -> Optional[str]:
             for b in buttons:
                 name = (b.element_info.name or "").strip()
                 if any(kw in name for kw in ["确认", "是", "确定", "Yes", "OK", "确认[Y]"]):
-                    b.set_focus()
-                    time.sleep(0.3)
-                    from pywinauto.keyboard import send_keys
-                    send_keys("{ENTER}")
+                    b.invoke()
                     time.sleep(3)
                     return None
             # 没找到确认按钮 → 也许弹窗还在加载
@@ -1522,16 +1452,13 @@ def _confirm_order_dialog(app) -> Optional[str]:
 
 
 def _click_buy_button(app) -> Optional[str]:
-    """点击买入按钮（aid=1006），仅Phase 3使用。返回None=成功。"""
+    """纯后台 UIA invoke 买入按钮（aid=1006），零抢焦点、零 send_keys。"""
     try:
         dlg = app.window(title=PANEL_TITLE)
         buttons = dlg.descendants(control_type="Button")
         for b in buttons:
             if b.element_info.automation_id == "1006":
-                b.set_focus()
-                time.sleep(0.3)
-                from pywinauto.keyboard import send_keys
-                send_keys("{ENTER}")
+                b.invoke()
                 time.sleep(2)
                 return None
         return "未找到买入按钮 (aid=1006)"
