@@ -377,44 +377,25 @@ def _looks_like_edit_class(cls: str) -> bool:
 
 
 def _bring_to_front(hwnd: int) -> None:
+    """零抢前台准备：仅在最小化时以 SW_SHOWNOACTIVATE(4) 后台展开，严禁 SetForegroundWindow。"""
     _require_windows()
     root = _root(hwnd)
-    foreground = int(USER32.GetForegroundWindow())
-    foreground_thread = int(USER32.GetWindowThreadProcessId(foreground, None)) if foreground else 0
-    target_thread = int(USER32.GetWindowThreadProcessId(root, None))
-    attached = bool(foreground_thread and target_thread and foreground_thread != target_thread)
-    if attached:
-        USER32.AttachThreadInput(foreground_thread, target_thread, True)
-    USER32.ShowWindow(root, SW_RESTORE)
-    USER32.ShowWindow(root, SW_SHOW)
-    USER32.AllowSetForegroundWindow(ASFW_ANY)
-    USER32.SetWindowPos(
-        root, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
-    )
-    USER32.BringWindowToTop(root)
-    USER32.SetForegroundWindow(root)
-    USER32.SetFocus(root)
-    if attached:
-        USER32.AttachThreadInput(foreground_thread, target_thread, False)
+    if USER32.IsIconic(root):
+        USER32.ShowWindow(root, 4)  # SW_SHOWNOACTIVATE
 
 
 def _click_window(hwnd: int) -> None:
-    """Real mouse click; used only as the single BM_CLICK fallback on 登录."""
+    """纯后台 PostMessageW 点击（严禁物理鼠标/抢焦点兜底，失败直接上抛双告警）。"""
     _require_windows()
-    _bring_to_front(hwnd)
     left, top, right, bottom = _rect(hwnd)
-    x = (left + right) // 2
-    y = (top + bottom) // 2
-    hit = _window_from_point(x, y)
-    if not hit or (hit != hwnd and not USER32.IsChild(hwnd, hit)):
-        raise ThsXiadanError(
-            f"click target is covered by another window: target={hwnd} hit={hit}"
-        )
-    if not USER32.SetCursorPos(x, y):
-        raise ThsXiadanError(f"SetCursorPos failed for hwnd={hwnd}")
-    time.sleep(0.08)
-    USER32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    USER32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    cx = max(1, (right - left) // 2)
+    cy = max(1, (bottom - top) // 2)
+    lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
+    ok_d = bool(USER32.PostMessageW(int(hwnd), 0x0201, 0x0001, lparam))
+    time.sleep(0.05)
+    ok_u = bool(USER32.PostMessageW(int(hwnd), 0x0202, 0, lparam))
+    if not (ok_d and ok_u):
+        raise ThsXiadanError(f"background PostMessageW click failed for hwnd={hwnd}")
 
 
 # ── 进程层（纯 ctypes Toolhelp32，无 psutil 依赖） ──
@@ -2291,38 +2272,12 @@ def _yh_enum_panels() -> list[dict[str, Any]]:
 
 
 def _yh_set_foreground(hwnd: int) -> dict[str, Any]:
-    """前台化（AttachThreadInput 跨线程授权；同源 services/ths_hotswitch）。
-    SetForegroundWindow 被前台锁挡（RDP 常见）→ SwitchToThisWindow 兜底
-    （2026-11-14 实机：前者 ok=false 后者成功）。"""
+    """零抢前台安全准备：严禁 SetForegroundWindow / SwitchToThisWindow；仅最小化时后台展开。"""
     _require_windows()
-    fg = int(USER32.GetForegroundWindow() or 0)
-    if fg == int(hwnd):
-        return {"ok": True, "attached": False, "via": "already"}
-    fg_thread = int(USER32.GetWindowThreadProcessId(fg, None)) if fg else 0
-    target_thread = int(USER32.GetWindowThreadProcessId(int(hwnd), None))
-    attached = bool(fg_thread and target_thread and fg_thread != target_thread)
-    if attached:
-        USER32.AttachThreadInput(fg_thread, target_thread, True)
-    USER32.ShowWindow(int(hwnd), SW_RESTORE)
-    USER32.SetWindowPos(int(hwnd), HWND_TOP, 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
-    USER32.BringWindowToTop(int(hwnd))
-    USER32.SetForegroundWindow(int(hwnd))
-    USER32.SetFocus(int(hwnd))
-    if attached:
-        USER32.AttachThreadInput(fg_thread, target_thread, False)
-    time.sleep(0.15)
-    ok = int(USER32.GetForegroundWindow() or 0) == int(hwnd)
-    via = "set_foreground_window"
-    if not ok:  # 前台锁兜底：SwitchToThisWindow（实机验证有效）
-        try:
-            USER32.SwitchToThisWindow(int(hwnd), True)
-            time.sleep(0.2)
-            ok = int(USER32.GetForegroundWindow() or 0) == int(hwnd)
-            via = "switch_to_this_window"
-        except Exception:  # noqa: BLE001
-            pass
-    return {"ok": ok, "attached": attached, "via": via}
+    if USER32.IsIconic(int(hwnd)):
+        USER32.ShowWindow(int(hwnd), 4)  # SW_SHOWNOACTIVATE
+        time.sleep(0.15)
+    return {"ok": True, "attached": False, "via": "bg_noactivate"}
 
 
 def _yh_send_f12(main_hwnd: int) -> dict[str, Any]:
@@ -2643,15 +2598,11 @@ def _yh_login_accounts_via_quote_dropdown(
         return minimized
 
     def _hover_window(xy: tuple[float, float]) -> dict[str, Any]:
-        # 免抢物理鼠标：通过 PostMessageW(WM_MOUSEMOVE) 向最深层子窗投递后台悬停消息
+        # 纯后台 PostMessageW(WM_MOUSEMOVE) 悬停（严禁物理 SetCursorPos 兜底，失败直接上抛双告警）
         bg = _yh_post_bg_mouse(hwnd, xy, click=False)
         if bg is not None:
             return bg
-        left, top, _right, _bottom = _rect(hwnd)
-        sx, sy = int(left + float(xy[0])), int(top + float(xy[1]))
-        USER32.SetCursorPos(sx, sy)
-        _yh_note_self_injection()
-        return {"hovered_screen": [sx, sy], "window_xy": [float(xy[0]), float(xy[1])]}
+        raise ThsXiadanError(f"background PostMessageW hover failed for hwnd={hwnd} xy={xy!r}")
 
     def _wait_panel_settled() -> Optional[dict[str, Any]]:
         deadline = time.monotonic() + max(5.0, float(login_settle_wait))
@@ -2945,16 +2896,8 @@ def _yh_ensure_panel(main_hwnd: Optional[int], f12_wait: float = 8.0,
 
 
 def _yh_click_screen(sx: int, sy: int) -> dict[str, Any]:
-    """屏幕绝对坐标真实鼠标左键单击（SetCursorPos + mouse_event）。"""
-    _require_windows()
-    if not USER32.SetCursorPos(int(sx), int(sy)):
-        raise ThsXiadanError(f"SetCursorPos failed: {sx},{sy}")
-    time.sleep(0.06)
-    USER32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    time.sleep(0.06)
-    USER32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-    _yh_note_self_injection()
-    return {"clicked_screen": [int(sx), int(sy)]}
+    """已禁用物理鼠标点击（零抢鼠标铁律）：禁止 SetCursorPos + mouse_event，失败直接上抛双告警。"""
+    raise ThsXiadanError(f"physical mouse click disabled for ({sx},{sy}); use background PostMessageW")
 
 
 def _yh_deepest_child_at(root_hwnd: int, sx: int, sy: int) -> int:
@@ -3027,64 +2970,14 @@ def _yh_post_bg_mouse(hwnd: int, xy: Iterable[float], *, click: bool = True) -> 
 
 
 def _yh_click_window(hwnd: int, xy: Iterable[float]) -> dict[str, Any]:
-    """免抢物理鼠标优先：先通过 PostMessageW 向精确子窗客户区静默投递点击（零 SetCursorPos、零 TOPMOST）；
-    仅在后台消息投递不可用时才回退物理鼠标 + 防遮挡校验。"""
+    """纯后台 PostMessageW 点击（严禁 TOPMOST/物理鼠标兜底，投递失败直接上抛双告警）。"""
     coords = list(xy)[:2]
     if len(coords) != 2:
         raise ThsXiadanError(f"click xy must be [x, y], got {xy!r}")
     bg_res = _yh_post_bg_mouse(int(hwnd), coords, click=True)
     if bg_res is not None:
         return bg_res
-    left, top, _right, _bottom = _rect(int(hwnd))
-    sx, sy = int(left + float(coords[0])), int(top + float(coords[1]))
-    def _same_app_window(h_hit: int, h_target: int) -> bool:
-        if not h_hit:
-            return True
-        if _root(h_hit) == _root(h_target):
-            return True
-        # 远航版 CEF 顶栏菜单/下拉层可能为同进程独立顶层子窗；同 PID 不视为外部遮挡
-        # 2026-11 升级版外层为 lumi.exe、内嵌行情页为 happExe.exe，同属主程序进程集也不视为遮挡
-        try:
-            p_hit = int(_process_id(h_hit) or 0)
-            p_tgt = int(_process_id(h_target) or 0)
-            if p_hit > 0 and p_hit == p_tgt:
-                return True
-            main_pids = set(_yh_main_pids())
-            return p_hit in main_pids and p_tgt in main_pids
-        except Exception:  # noqa: BLE001
-            return False
-
-    hit = _window_from_point(sx, sy)
-    topmost_used = False
-    if hit and not _same_app_window(hit, int(hwnd)):
-        # 遮挡兜底：临时 TOPMOST 抬升目标窗（点毕还原），复验通过才点
-        USER32.SetWindowPos(int(hwnd), 0xFFFFFFFF, 0, 0, 0, 0,  # HWND_TOPMOST
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
-        time.sleep(0.15)
-        topmost_used = True
-        hit = _window_from_point(sx, sy)
-        if hit and not _same_app_window(hit, int(hwnd)):
-            USER32.SetWindowPos(int(hwnd), 0xFFFFFFFE, 0, 0, 0, 0,  # NOTOPMOST
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
-            hit_pid = 0
-            try:
-                hit_pid = int(_process_id(hit) or 0)
-            except Exception:  # noqa: BLE001
-                pass
-            raise ThsXiadanError(
-                f"click_target_covered: target={int(hwnd)} hit={hit} hit_pid={hit_pid} "
-                f"at screen=({sx},{sy})（TOPMOST 抬升后仍被外部窗口遮挡，"
-                "fail-closed 拒点）")
-    try:
-        result = {"window_xy": [float(coords[0]), float(coords[1])],
-                  "hwnd": int(hwnd),
-                  "topmost_used": topmost_used,
-                  **_yh_click_screen(sx, sy)}
-    finally:
-        if topmost_used:
-            USER32.SetWindowPos(int(hwnd), 0xFFFFFFFE, 0, 0, 0, 0,  # NOTOPMOST
-                                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
-    return result
+    raise ThsXiadanError(f"background PostMessageW click failed for hwnd={int(hwnd)} xy={coords!r}")
 
 
 # ── Owner 活跃守卫（同源 services/ths_hotswitch 改写） ────────────
