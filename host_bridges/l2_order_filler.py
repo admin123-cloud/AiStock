@@ -1427,43 +1427,13 @@ def fill_order(
 
 
 def _confirm_order_dialog(app) -> Optional[str]:
-    """在确认弹窗上自动点确认（Phase 4：Owner 授权监督试运行）。"""
-    import time
-    try:
-        dlg = app.window(title=PANEL_TITLE)
-    except:
-        return "无法获取面板窗口"
-    # 等待弹窗出现（最多5秒）
-    for _ in range(10):
-        try:
-            # 弹窗通常是一个Dialog/Pane子窗口，找"确认/是/确定"按钮
-            buttons = dlg.descendants(control_type="Button")
-            for b in buttons:
-                name = (b.element_info.name or "").strip()
-                if any(kw in name for kw in ["确认", "是", "确定", "Yes", "OK", "确认[Y]"]):
-                    b.invoke()
-                    time.sleep(3)
-                    return None
-            # 没找到确认按钮 → 也许弹窗还在加载
-            time.sleep(0.5)
-        except:
-            time.sleep(0.5)
-    return "未找到确认弹窗/确认按钮（弹窗可能未出现或已被手动操作）"
+    """严守 prefill_only 铁律：禁止自动点击确认弹窗，始终由人工在同花顺核对下单。"""
+    return "prefill_only 铁律禁止自动点击确认弹窗"
 
 
 def _click_buy_button(app) -> Optional[str]:
-    """纯后台 UIA invoke 买入按钮（aid=1006），零抢焦点、零 send_keys。"""
-    try:
-        dlg = app.window(title=PANEL_TITLE)
-        buttons = dlg.descendants(control_type="Button")
-        for b in buttons:
-            if b.element_info.automation_id == "1006":
-                b.invoke()
-                time.sleep(2)
-                return None
-        return "未找到买入按钮 (aid=1006)"
-    except Exception as e:
-        return f"点击买入按钮失败: {e}"
+    """严守 prefill_only 铁律：禁止自动点击买入/提交按钮，始终由人工在同花顺核对下单。"""
+    return "prefill_only 铁律禁止自动点击买入按钮"
 
 
 def submit_order(
