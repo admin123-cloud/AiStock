@@ -1788,9 +1788,11 @@ export interface G3DecisionHoldingRow {
   available_shares: number
   t1_inferred_unlocked?: boolean
   current_price: number
+  day_change_pct?: number | null
   cost_price?: number
   market_value: number
   profit_pct?: number | null
+  profit_yuan?: number | null
   actual_weight_pct: number
   target_weight_pct: number
   weight_diff_pct: number
@@ -1802,9 +1804,20 @@ export interface G3DecisionHoldingRow {
   full_clear_shares: number
   action_price: number
   action_amount: number
+  strategy_role?: string | null
+  exit_rule_summary?: string | null
+  exit_deadline_date?: string | null
   stop_loss_price?: number | null
+  stop_loss_dist_pct?: number | null
+  trail_armed?: boolean
+  trail_peak_price?: number | null
+  trail_peak_gain_pct?: number | null
   trail_arm_price?: number | null
+  trail_arm_dist_pct?: number | null
   trail_stop_price?: number | null
+  trail_stop_dist_pct?: number | null
+  ma20_price?: number | null
+  ma20_dist_pct?: number | null
   panic_action?: string | null
   min_buy_price?: number | null
   min_buy_reason?: string

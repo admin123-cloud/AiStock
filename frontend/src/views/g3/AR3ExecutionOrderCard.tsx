@@ -456,7 +456,27 @@ export default function AR3ExecutionOrderCard({
                           </Badge>
                         </div>
                         <div className="mt-0.5 font-mono text-xs text-zinc-400">
-                          现价 {fmtPx(row.current_price, row.is_etf)} · {row.shares}股（可用 {row.available_shares}股
+                          现价 {fmtPx(row.current_price, row.is_etf)}
+                          {row.day_change_pct != null && (
+                            <span
+                              className={`ml-1.5 font-semibold ${
+                                row.day_change_pct > 0
+                                  ? 'text-rose-300'
+                                  : row.day_change_pct < 0
+                                    ? 'text-emerald-300'
+                                    : 'text-zinc-400'
+                              }`}
+                            >
+                              日{row.day_change_pct >= 0 ? '+' : ''}
+                              {row.day_change_pct.toFixed(2)}%
+                            </span>
+                          )}
+                          {row.cost_price != null && row.cost_price > 0 && (
+                            <span className="ml-1.5 text-zinc-500">· 成本 {fmtPx(row.cost_price, row.is_etf)}</span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                          {row.shares}股（可用 {row.available_shares}股
                           {row.t1_inferred_unlocked ? '·跨日解冻' : ''}）
                         </div>
                       </TableCell>
@@ -475,6 +495,11 @@ export default function AR3ExecutionOrderCard({
                           }`}
                         >
                           浮盈 {row.profit_pct != null ? `${row.profit_pct >= 0 ? '+' : ''}${row.profit_pct.toFixed(2)}%` : '—'}
+                          {row.profit_yuan != null && (
+                            <span className="ml-1.5 opacity-90">
+                              ({row.profit_yuan >= 0 ? '+' : '-'}¥{Math.abs(Math.round(row.profit_yuan)).toLocaleString()})
+                            </span>
+                          )}
                         </div>
                       </TableCell>
 
@@ -499,12 +524,91 @@ export default function AR3ExecutionOrderCard({
                         </div>
                       </TableCell>
 
-                      <TableCell className="max-w-md whitespace-normal">
+                      <TableCell className="min-w-[340px] max-w-xl whitespace-normal">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge color={toneToBadge(row.ai_status_tone)}>{row.ai_status_label}</Badge>
+                          {row.strategy_role && (
+                            <span className="rounded border border-zinc-700/80 bg-zinc-900/90 px-1.5 py-0.5 text-[11px] text-zinc-300">
+                              {row.strategy_role}
+                            </span>
+                          )}
                           {row.live_10m_triggered && <Badge color="amber">10m 实时信号</Badge>}
                         </div>
-                        <div className="mt-1 text-xs leading-relaxed text-zinc-300">{row.ai_status_detail}</div>
+
+                        {/* 结构化风控价位矩阵：硬止损 / 动态追踪止盈 / MA20 趋势线 */}
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
+                          {!row.is_etf && row.stop_loss_price != null && (
+                            <span
+                              className={`rounded border px-1.5 py-0.5 ${
+                                row.stop_loss_dist_pct != null && row.stop_loss_dist_pct >= -2.0
+                                  ? 'border-red-500/60 bg-red-950/50 text-red-200'
+                                  : 'border-zinc-700/80 bg-zinc-900/70 text-zinc-300'
+                              }`}
+                            >
+                              硬止损 {fmtPx(row.stop_loss_price, false)}
+                              {row.stop_loss_dist_pct != null && (
+                                <span className="ml-1 opacity-80">
+                                  ({row.stop_loss_dist_pct >= 0 ? '已破 ' : '距 '}
+                                  {row.stop_loss_dist_pct >= 0 ? '+' : ''}
+                                  {row.stop_loss_dist_pct.toFixed(1)}%)
+                                </span>
+                              )}
+                            </span>
+                          )}
+
+                          {row.trail_armed && row.trail_stop_price != null ? (
+                            <span
+                              className={`rounded border px-1.5 py-0.5 font-semibold ${
+                                row.trail_stop_dist_pct != null && row.trail_stop_dist_pct >= -1.5
+                                  ? 'border-amber-400/80 bg-amber-950/60 text-amber-200'
+                                  : 'border-amber-500/45 bg-amber-950/35 text-amber-300'
+                              }`}
+                            >
+                              动态止盈 {fmtPx(row.trail_stop_price, false)}
+                              {row.trail_peak_price != null && (
+                                <span className="ml-1 font-normal opacity-85">
+                                  (峰 {fmtPx(row.trail_peak_price, false)}
+                                  {row.trail_peak_gain_pct != null ? `/${row.trail_peak_gain_pct >= 0 ? '+' : ''}${row.trail_peak_gain_pct.toFixed(1)}%` : ''}
+                                  {row.trail_stop_dist_pct != null ? ` · 距 ${row.trail_stop_dist_pct.toFixed(1)}%` : ''})
+                                </span>
+                              )}
+                            </span>
+                          ) : row.trail_arm_price != null ? (
+                            <span className="rounded border border-sky-500/35 bg-sky-950/25 px-1.5 py-0.5 text-sky-200">
+                              追踪激活 {fmtPx(row.trail_arm_price, false)}
+                              {row.trail_arm_dist_pct != null && (
+                                <span className="ml-1 opacity-80">
+                                  (差 {row.trail_arm_dist_pct >= 0 ? '+' : ''}
+                                  {row.trail_arm_dist_pct.toFixed(1)}%，激活后-3.5%止盈)
+                                </span>
+                              )}
+                            </span>
+                          ) : null}
+
+                          {row.is_etf && row.ma20_price != null && (
+                            <span
+                              className={`rounded border px-1.5 py-0.5 ${
+                                row.ma20_dist_pct != null && row.ma20_dist_pct >= 0
+                                  ? 'border-emerald-500/40 bg-emerald-950/25 text-emerald-200'
+                                  : 'border-amber-500/45 bg-amber-950/30 text-amber-200'
+                              }`}
+                            >
+                              MA20 {fmtPx(row.ma20_price, true)}
+                              {row.ma20_dist_pct != null && (
+                                <span className="ml-1 opacity-85">
+                                  ({row.ma20_dist_pct >= 0 ? '站上 +' : '低于 '}
+                                  {row.ma20_dist_pct.toFixed(2)}%)
+                                </span>
+                              )}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="mt-1 text-xs leading-relaxed text-zinc-400">
+                          {row.can_execute || !isAligned
+                            ? row.ai_status_detail
+                            : row.exit_rule_summary || row.ai_status_detail}
+                        </div>
                         {row.action_side === 'BUY' && row.min_buy_price != null && (
                           <div className="mt-1 font-mono text-xs text-amber-300">
                             放弃线：跌破 {fmtPx(row.min_buy_price, row.is_etf)} 不再加仓

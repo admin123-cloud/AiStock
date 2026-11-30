@@ -705,10 +705,13 @@ def compile_ar3_rebalance_plan(
     frozen_etf_weights: dict[str, float] = {}
     etf_rebal_locked = False
     etf_lock_reason = ""
+    etf_lock_next_date: Optional[str] = None
+    etf_univ_by_code = {str(u.get("code") or "").zfill(6): u for u in (etf_radar.get("universe") or []) if isinstance(u, Mapping)}
     if not is_offensive and total_assets > 0:
         if panic_campaign.get("active"):
             etf_rebal_locked = True
-            etf_lock_reason = f"AR4.7 冰点战役 T+{int(panic_campaign.get('held_days') or 0)}/{int(panic_campaign.get('max_hold_days') or 5)} 期间冻结现有防守底仓，待战役结束统一切换"
+            etf_lock_next_date = str(panic_campaign.get("exit_deadline_date") or "") or None
+            etf_lock_reason = f"AR4.8 冰点战役 T+{int(panic_campaign.get('held_days') or 0)}/{int(panic_campaign.get('max_hold_days') or 5)} 期间冻结现有防守底仓，待战役结束统一重评"
         elif acct["account_id"] == DEFAULT_PRIMARY_ACCOUNT_ID and (panic_campaign_dir is not None or accounts_overview is None):
             try:
                 from services.g3.panic_campaign import count_trading_days_between
@@ -724,13 +727,13 @@ def compile_ar3_rebalance_plan(
                         elapsed_td = count_trading_days_between(last_dt, today_str)
                         if 0 <= elapsed_td < rebal_every:
                             etf_rebal_locked = True
-                            etf_lock_reason = f"AR4.7 防守 ETF 5日轮动锁（上次调仓 {last_dt}，已持 {elapsed_td}/{rebal_every} 交易日且大盘周期未切换）"
+                            etf_lock_next_date = str(l_doc.get("next_scheduled_rebal_date") or "") or None
+                            etf_lock_reason = f"AR4.8 防守 ETF 5日轮动锁（上次调仓 {last_dt}，已持 {elapsed_td}/{rebal_every} 交易日且大盘周期未切换）"
             except Exception:
                 pass
 
     if etf_rebal_locked and total_assets > 0:
         rem_budget = etf_budget_pct
-        etf_univ_by_code = {str(u.get("code") or "").zfill(6): u for u in (etf_radar.get("universe") or []) if isinstance(u, Mapping)}
         held_def_etfs = [
             h_e for h_e in acct["holdings"]
             if h_e.get("is_etf") and int(h_e.get("shares") or 0) > 0
@@ -1262,6 +1265,78 @@ def compile_ar3_rebalance_plan(
                     f"成本 ¥{p_pos['entry_price']:.2f} · 硬止损 ¥{p_pos['stop_loss_price']:.2f}(-6%) · "
                     f"{trail_txt} · 最晚 {p_pos['exit_deadline_date']} 尾盘"
                 )
+            elif h["is_etf"] and c6 in frozen_etf_weights:
+                ai_label = "防守底仓 · 锁仓持有"
+                ai_tone = "emerald"
+                ai_detail = etf_lock_reason or "AR4.8 防守 ETF 锁仓期内保持持有，避免短期频繁换手"
+            elif h["is_etf"]:
+                ai_label = "防守 ETF · 趋势持有"
+                ai_tone = "emerald"
+                ai_detail = str((tgt or {}).get("reason") or "AR4.8 跨资产防守 ETF 达标持有")
+            else:
+                ai_label = "进攻主升 · 持有"
+                ai_tone = "emerald"
+                ai_detail = str((tgt or {}).get("reason") or "AR4.8 CleanDual 进攻目标持仓，按 -10% 硬止损与 10% 追踪止盈管理")
+
+        # 结构化策略解释与风控价位（供实战交易台表 1 一眼掌握止损/动态止盈/MA20/退出条件）
+        q_info = live_quotes.get(c6) or {}
+        day_change_pct = round(float(q_info["change_pct"]), 2) if q_info.get("change_pct") is not None else None
+        cost_px = float(h.get("cost_price") or 0.0)
+        profit_yuan = round((px - cost_px) * h["shares"], 2) if (cost_px > 0 and px > 0 and h["shares"] > 0) else None
+        u_etf = etf_univ_by_code.get(c6) or {}
+        ma20_raw = (tgt.get("ma20") if tgt else None) or u_etf.get("ma20")
+        ma20_px = _round_px(float(ma20_raw), h["is_etf"]) if ma20_raw and float(ma20_raw) > 0 else None
+        ma20_dist_pct = round((px / ma20_px - 1.0) * 100.0, 2) if (ma20_px and ma20_px > 0 and px > 0) else None
+
+        eff_stop_px = tgt.get("stop_loss_price") if tgt else (p_pos.get("stop_loss_price") if p_pos else None)
+        if eff_stop_px is None and (not h["is_etf"]) and cost_px > 0 and tgt is not None:
+            eff_stop_px = round(cost_px * 0.90, 2)
+        stop_dist_pct = (
+            round((float(eff_stop_px) / px - 1.0) * 100.0, 2)
+            if (eff_stop_px and float(eff_stop_px) > 0 and px > 0)
+            else None
+        )
+
+        trail_armed = bool(p_pos.get("trail_armed")) if p_pos else False
+        trail_peak_px = round(float(p_pos["peak_price"]), 3) if (p_pos and p_pos.get("peak_price")) else None
+        trail_peak_gain_pct = round(float(p_pos["peak_gain_pct"]), 2) if (p_pos and p_pos.get("peak_gain_pct") is not None) else None
+        trail_arm_px = p_pos.get("trail_arm_price") if p_pos else None
+        trail_stop_px = p_pos.get("trail_stop_price") if p_pos else None
+        trail_stop_dist_pct = (
+            round((float(trail_stop_px) / px - 1.0) * 100.0, 2)
+            if (trail_stop_px and float(trail_stop_px) > 0 and px > 0)
+            else None
+        )
+        trail_arm_dist_pct = (
+            round((float(trail_arm_px) / px - 1.0) * 100.0, 2)
+            if (trail_arm_px and float(trail_arm_px) > 0 and px > 0 and not trail_armed)
+            else None
+        )
+
+        if p_pos is not None:
+            strategy_role = f"AR4.8 冰点白盒真龙 · T+{p_pos['held_days']}/{p_pos['max_hold_days']}"
+            exit_deadline = str(p_pos.get("exit_deadline_date") or "") or None
+            exit_rule_summary = f"宽度≥38%次日清 · 破-6%硬止损 / +5%后-3.5%追踪 · 最晚 {exit_deadline or 'T+5'} 14:40"
+        elif h["is_etf"] and c6 in frozen_etf_weights:
+            strategy_role = "AR4.8 防守避险底仓 · 锁仓"
+            exit_deadline = etf_lock_next_date
+            exit_rule_summary = (
+                f"锁仓冻结至 {etf_lock_next_date}（冰点收官/满5日统一按 AllVol_18% 重评轮换）"
+                if etf_lock_next_date
+                else "5日轮动/冰点锁仓期内不频繁换手，到期按 AllVol_18% 与 MA20 重评"
+            )
+        elif h["is_etf"] and tgt is not None:
+            strategy_role = f"AR4.8 {str(tgt.get('source_label') or '跨资产ETF')}"
+            exit_deadline = etf_lock_next_date
+            exit_rule_summary = "5日轮动重评 · 跌破 MA20 或动量掉出前2时轮换；大盘转进攻切回个股"
+        elif tgt is not None:
+            strategy_role = "AR4.8 CleanDual 进攻持仓"
+            exit_deadline = None
+            exit_rule_summary = "硬止损 -10% · 浮盈触发追踪止盈 · 大盘转防守或掉出 Top4 轮出"
+        else:
+            strategy_role = "非策略目标 · 待清退"
+            exit_deadline = None
+            exit_rule_summary = "非当前 AR4.8 目标池，按每日≤30%平稳步长或信号触发分批清退"
 
         decision_holdings.append({
             "code": c6,
@@ -1271,9 +1346,11 @@ def compile_ar3_rebalance_plan(
             "available_shares": h["available_shares"],
             "t1_inferred_unlocked": bool(h.get("t1_inferred_unlocked")),
             "current_price": _round_px(px, h["is_etf"]),
+            "day_change_pct": day_change_pct,
             "cost_price": h["cost_price"],
             "market_value": mv,
             "profit_pct": h["profit_pct"],
+            "profit_yuan": profit_yuan,
             "actual_weight_pct": actual_w,
             "target_weight_pct": tgt_w,
             "weight_diff_pct": diff_w,
@@ -1285,9 +1362,20 @@ def compile_ar3_rebalance_plan(
             "full_clear_shares": int(so.get("full_clear_shares") or 0) if so else 0,
             "action_price": action_price,
             "action_amount": action_amount,
-            "stop_loss_price": tgt.get("stop_loss_price") if tgt else (p_pos.get("stop_loss_price") if p_pos else None),
-            "trail_arm_price": p_pos.get("trail_arm_price") if p_pos else None,
-            "trail_stop_price": p_pos.get("trail_stop_price") if p_pos else None,
+            "strategy_role": strategy_role,
+            "exit_rule_summary": exit_rule_summary,
+            "exit_deadline_date": exit_deadline,
+            "stop_loss_price": eff_stop_px,
+            "stop_loss_dist_pct": stop_dist_pct,
+            "trail_armed": trail_armed,
+            "trail_peak_price": trail_peak_px,
+            "trail_peak_gain_pct": trail_peak_gain_pct,
+            "trail_arm_price": trail_arm_px,
+            "trail_arm_dist_pct": trail_arm_dist_pct,
+            "trail_stop_price": trail_stop_px,
+            "trail_stop_dist_pct": trail_stop_dist_pct,
+            "ma20_price": ma20_px,
+            "ma20_dist_pct": ma20_dist_pct,
             "panic_action": p_pos.get("action") if p_pos else None,
             **bounds_info,
             "ai_status_label": ai_label,
