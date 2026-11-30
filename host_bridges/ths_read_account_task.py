@@ -649,7 +649,7 @@ def _wait_for_owner_guard_clear(
     *,
     poll_interval: Optional[float] = None,
     min_idle_seconds: Optional[float] = None,
-    require_global_idle: bool = True,
+    require_global_idle: bool = False,
     on_heartbeat: Optional[Callable[[], None]] = None,
 ) -> dict[str, Any]:
     """动态轮询等待 Owner 活跃守卫放行，取代固定盲睡。
@@ -1234,7 +1234,7 @@ def run_multi_account_task(
             guard_wait = _wait_for_owner_guard_clear(
                 wait_idle_after_bootstrap,
                 min_idle_seconds=min_idle_seconds,
-                require_global_idle=True,
+                require_global_idle=False,
                 on_heartbeat=on_heartbeat,
             )
             bootstrap["owner_guard_wait"] = guard_wait
@@ -1272,12 +1272,12 @@ def run_multi_account_task(
                 # 切号前若 Owner 正在操作，动态等待守卫放行
                 if not switch_dry_run and wait_idle_after_bootstrap > 0 and _owner_guard_active(
                     min_idle_seconds=min_idle_seconds,
-                    require_global_idle=True,
+                    require_global_idle=False,
                 ):
                     _wait_for_owner_guard_clear(
                         wait_idle_after_bootstrap,
                         min_idle_seconds=min_idle_seconds,
-                        require_global_idle=True,
+                        require_global_idle=False,
                         on_heartbeat=on_heartbeat,
                     )
                 if not switch_dry_run:
@@ -1343,7 +1343,7 @@ def run_multi_account_task(
                             _wait_for_owner_guard_clear(
                                 wait_idle_after_bootstrap,
                                 min_idle_seconds=min_idle_seconds,
-                                require_global_idle=True,
+                                require_global_idle=False,
                                 on_heartbeat=on_heartbeat,
                             )
                     skip_read_dry_run = True
@@ -1358,7 +1358,7 @@ def run_multi_account_task(
                         _wait_for_owner_guard_clear(
                             wait_idle_after_bootstrap,
                             min_idle_seconds=min_idle_seconds,
-                            require_global_idle=True,
+                            require_global_idle=False,
                             on_heartbeat=on_heartbeat,
                         )
                         # 等待后再核验一次当前账号：若已落位目标账号则直接进入采集阶段
@@ -1390,7 +1390,7 @@ def run_multi_account_task(
                     _wait_for_owner_guard_clear(
                         wait_idle_after_bootstrap,
                         min_idle_seconds=min_idle_seconds,
-                        require_global_idle=True,
+                        require_global_idle=False,
                         on_heartbeat=on_heartbeat,
                     )
                 break
@@ -1408,12 +1408,12 @@ def run_multi_account_task(
                     pass
             if not switch_dry_run and wait_idle_after_bootstrap > 0 and _owner_guard_active(
                 min_idle_seconds=min_idle_seconds,
-                require_global_idle=True,
+                require_global_idle=False,
             ):
                 _wait_for_owner_guard_clear(
                     wait_idle_after_bootstrap,
                     min_idle_seconds=min_idle_seconds,
-                    require_global_idle=True,
+                    require_global_idle=False,
                     on_heartbeat=on_heartbeat,
                 )
 
@@ -1441,7 +1441,7 @@ def run_multi_account_task(
                 _wait_for_owner_guard_clear(
                     wait_idle_after_bootstrap,
                     min_idle_seconds=min_idle_seconds,
-                    require_global_idle=True,
+                    require_global_idle=False,
                     on_heartbeat=on_heartbeat,
                 )
                 continue

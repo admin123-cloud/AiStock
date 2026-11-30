@@ -5970,14 +5970,14 @@ class _YhReadonlyAdapter:
                 or desktop.get("session_state") != "WTSActive"):
             raise ThsXiadanError(
                 "readonly adapter: interactive desktop/session not confirmed")
+        self._hwnd, self._panel_rect = _yh_ro_find_query_window(
+            self._chain["xiadan"]["pid"])
         activity = _yh_ro_input_state()
-        if activity["idle_ms"] < _YH_RO_OWNER_IDLE_MS:
+        if activity["foreground_hwnd"] == self._hwnd and activity["idle_ms"] < _YH_RO_OWNER_IDLE_MS:
             raise ThsXiadanError(
                 "readonly adapter: owner input active at bind time")
         self._initial_tick = activity["last_input_tick"]
         self._initial_foreground = activity["foreground_hwnd"]
-        self._hwnd, self._panel_rect = _yh_ro_find_query_window(
-            self._chain["xiadan"]["pid"])
         self._baseline_windows = _yh_ro_visible_windows(self._chain)
         if self._baseline_windows != {self._hwnd}:
             raise ThsXiadanError(
@@ -6022,11 +6022,14 @@ class _YhReadonlyAdapter:
         except ThsXiadanError:
             return {"ok": False, "owner_active": True,
                     "reason": "input_state_unavailable"}
-        if activity["last_input_tick"] != self._initial_tick \
-                or activity["idle_ms"] < _YH_RO_OWNER_IDLE_MS:
-            return {"ok": False, "owner_active": True,
-                    "reason": "owner_input_activity"}
-        if activity["foreground_hwnd"] != self._initial_foreground:
+        if activity["foreground_hwnd"] == self._hwnd:
+            if activity["last_input_tick"] != self._initial_tick \
+                    or activity["idle_ms"] < _YH_RO_OWNER_IDLE_MS:
+                return {"ok": False, "owner_active": True,
+                        "reason": "owner_input_activity"}
+        if activity["foreground_hwnd"] != self._initial_foreground \
+                and (activity["foreground_hwnd"] == self._hwnd
+                     or self._initial_foreground == self._hwnd):
             return {"ok": False, "owner_active": True,
                     "reason": "foreground_changed"}
         current_windows = _yh_ro_visible_windows(chain)
