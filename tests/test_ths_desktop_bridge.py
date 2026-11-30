@@ -82,3 +82,56 @@ class TestThsDesktopBridge:
         assert res["status"] == "rejected_unsafe_action"
         assert res["rc"] == 4
         assert res["credentials_touched"] is False
+
+    def test_bridge_syncs_today_fills_with_quantity_price_schema_and_idempotency(self, tmp_path):
+        """验证 ths_client 原始字段（quantity/price/side=buy/date=YYYYMMDD）可直通 L2 做T 闭环且幂等。"""
+        root = tmp_path / "ths"
+        t_root = tmp_path / "t_tracker"
+        bridge.write_heartbeat(root, state="idle", now=NOW)
+        ba.enqueue_sync_request(accounts=["acct1"], with_fills=True, root=root, now=NOW)
+
+        today_fill_row = {
+            "code": "002015",
+            "name": "协鑫能科",
+            "date": "20261119",
+            "time": "10:05:12",
+            "side": "buy",
+            "quantity": 2000.0,
+            "price": 12.05,
+            "contract_no": "C-TODAY-1",
+            "source": "today_fills",
+        }
+
+        def fake_runner(**kw):
+            return {
+                "status": "ok",
+                "rc": 0,
+                "accounts": {
+                    "acct1": {
+                        "account": "acct1",
+                        "read_account": {
+                            "account": "acct1",
+                            "fills": {"rows": [today_fill_row]},
+                            "today_fills": {"status": "ok", "rows": [today_fill_row]},
+                        },
+                    }
+                },
+            }
+
+        res1 = bridge.process_one_command(
+            root, runner=fake_runner, t_tracker_root=t_root, wait_idle_after_bootstrap=0.0, now=NOW
+        )
+        assert res1 is not None and res1["rc"] == 0
+        assert res1["l2_closure_sync"]["acct1"]["applied_buys"] == 1
+        open_t = load_state(t_root, date(2026, 11, 19)).open_t("002015")
+        assert is_fill_backed_open_t(open_t)
+        assert int(open_t["qty"]) == 2000
+
+        # 再次同步同一笔当日成交必须严格幂等（不重复累加仓位）
+        ba.enqueue_sync_request(accounts=["acct1"], with_fills=True, root=root, now=NOW)
+        res2 = bridge.process_one_command(
+            root, runner=fake_runner, t_tracker_root=t_root, wait_idle_after_bootstrap=0.0, now=NOW
+        )
+        assert res2 is not None and res2["l2_closure_sync"]["acct1"]["applied_buys"] == 0
+        assert res2["l2_closure_sync"]["acct1"]["idempotent_skipped"] == 1
+        assert int(load_state(t_root, date(2026, 11, 19)).open_t("002015")["qty"]) == 2000

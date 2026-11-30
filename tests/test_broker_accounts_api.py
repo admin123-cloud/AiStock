@@ -150,3 +150,39 @@ class TestBrokerAccountsServiceAndApi:
 
         ov = accounts_api.accounts_overview()
         assert ov["accounts_total"] == 2 and ov["bridge"]["pending_count"] == 1
+
+    def test_legacy_fallback_surfaces_latest_sync_failure_reason(self, tmp_path):
+        _write_json(
+            tmp_path / "latest_acct1.json",
+            {
+                "account": "acct1",
+                "status": "owner_active",
+                "rc": 3,
+                "reason": "Owner 在 THS 窗上（前台+输入空闲<90s），绝不点击（Owner 活跃守卫）",
+                "read_account": None,
+            },
+        )
+        _write_json(
+            tmp_path / "latest.json",
+            {
+                "account_requested": "acct1",
+                "read_account": {
+                    "command": "read-account",
+                    "status": "partial",
+                    "rc": 0,
+                    "account": "acct1",
+                    "generated_at": "2026-11-19T19:20:37+08:00",
+                    "funds_read_ok": True,
+                    "funds": {"total_assets": 110177.68},
+                    "holdings": [],
+                    "fills": {"rows": []},
+                    "identity": {"before": "acct1", "after": "acct1"},
+                },
+            },
+        )
+        detail = ba.get_account_detail("acct1", root=tmp_path)
+        assert detail["available"] is True
+        assert detail["source_file"] == "latest.json"
+        assert detail["fallback_from_legacy"] is True
+        assert detail["last_sync_status"] == "owner_active"
+        assert "Owner" in str(detail["last_sync_reason"])

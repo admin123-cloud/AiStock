@@ -120,7 +120,7 @@ def test_stage_commands_contract(tmp_path):
     specs = ps.build_stage_commands(RUN_DATE, tmp_path)
 
     daily = specs[ps.STAGE_DAILY]["cmd"]
-    assert Path(daily[1]) == ps.SCRIPTS_DIR / "daily_kline_pipeline.py"
+    assert Path(daily[1]) == ps.JOBS_DIR / "daily_kline_pipeline.py"
     assert Path(daily[1]).is_file()
     assert "--formal-write" in daily
     assert daily[daily.index("--output") + 1].endswith(f"{STAMP}_daily_kline_report.json")
@@ -557,3 +557,40 @@ class TestIntradayRegistration:
         job = ps.register_intraday_job(fake)
         assert job is not None and job.id == ps.INTRADAY_JOB_ID
         assert job.max_instances == 1  # 单实例防重叠（FakeScheduler._Job 暴露项）
+
+
+class TestPostcloseDownstreamCascade:
+    def test_post_success_hooks_invoked_and_isolated(self, tmp_path):
+        called = []
+
+        def _ok_hook(d):
+            called.append(d.isoformat())
+
+        def _bad_hook(_d):
+            raise RuntimeError("boom")
+
+        runner = FakeRunner([{"returncode": 0}, {"returncode": 0}, {"returncode": 0}])
+        report = ps.run_postclose_pipelines(
+            run_date=date(2026, 11, 24),
+            out_root=tmp_path,
+            is_trading_day=lambda _d: True,
+            runner=runner,
+            retry_interval_sec=0.0,
+            post_success_hooks=[_bad_hook, _ok_hook],
+        )
+        assert report["status"] == "success"
+        assert called == ["2026-11-24"]
+
+    def test_post_success_hooks_not_called_on_failure(self, tmp_path):
+        called = []
+        runner = FakeRunner([{"returncode": 0}, {"returncode": 0}, {"returncode": 2}])
+        report = ps.run_postclose_pipelines(
+            run_date=date(2026, 11, 24),
+            out_root=tmp_path,
+            is_trading_day=lambda _d: True,
+            runner=runner,
+            retry_interval_sec=0.0,
+            post_success_hooks=[lambda d: called.append(d)],
+        )
+        assert report["status"] == "failure"
+        assert called == []

@@ -81,6 +81,29 @@ def test_combo_anchor_prefers_value_over_blank_name():
     assert hs._combo_anchor_text("标签", "") == "标签"        # 无 Value 退 Name
 
 
+def test_read_value_pattern_text_falls_back_to_current_value():
+    """回归 2026-11-23：comtypes IUIAutomationValuePattern 仅暴露 CurrentValue 无 GetValue 时不得抛 AttributeError。"""
+    class _CurrentValueOnly:
+        CurrentValue = "广发证券-曾*"
+
+    class _BrokenGetValue:
+        CurrentValue = "广发证券-王*美"
+
+        def GetValue(self):
+            raise RuntimeError("com error")
+
+    class _BothPresent:
+        CurrentValue = "旧值"
+
+        def GetValue(self):
+            return "广发证券-曾*"
+
+    assert hs._read_value_pattern_text(None) == ""
+    assert hs._read_value_pattern_text(_CurrentValueOnly()) == "广发证券-曾*"
+    assert hs._read_value_pattern_text(_BrokenGetValue()) == "广发证券-王*美"
+    assert hs._read_value_pattern_text(_BothPresent()) == "广发证券-曾*"
+
+
 def test_owner_active_decision_ignores_self_injection():
     """自家注入后的空闲 ≈ 注入以来时长 → 不算 Owner；注入后更新鲜的输入
     → 是 Owner。"""

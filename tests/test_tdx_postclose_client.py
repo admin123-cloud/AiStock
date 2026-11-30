@@ -162,3 +162,53 @@ def test_download_still_times_out_if_no_file_change_observed(monkeypatch):
 
     with pytest.raises(tdx.TdxAutomationError, match="TDX download timeout"):
         tdx._start_and_wait(1, Path("synthetic"), 30, quiet_seconds=5.0)
+
+
+def test_minimize_tdx_windows_minimizes_and_sends_to_bottom(monkeypatch):
+    calls = []
+
+    class FakeUser32:
+        def ShowWindow(self, hwnd, cmd):
+            calls.append(("show", hwnd, cmd))
+            return 1
+
+        def SetWindowPos(self, hwnd, insert_after, x, y, cx, cy, flags):
+            calls.append(("pos", hwnd, insert_after, flags))
+            return 1
+
+    monkeypatch.setattr(tdx, "IS_WINDOWS", True)
+    monkeypatch.setattr(tdx, "USER32", FakeUser32())
+    monkeypatch.setattr(tdx, "_find_main_window", lambda: 101)
+    monkeypatch.setattr(tdx, "_find_owned_windows", lambda owner: [202] if owner == 101 else [])
+
+    res = tdx._minimize_tdx_windows(101)
+    assert res == {"ok": True, "minimized_hwnds": [101, 202]}
+    assert ("show", 101, tdx.SW_MINIMIZE) in calls
+    assert ("pos", 101, tdx.HWND_BOTTOM, tdx.SWP_NOMOVE | tdx.SWP_NOSIZE | tdx.SWP_NOACTIVATE) in calls
+    assert ("show", 202, tdx.SW_MINIMIZE) in calls
+
+
+def test_run_minimizes_and_notifies_on_success(monkeypatch, tmp_path):
+    class FakeUser32:
+        def SendMessageW(self, *_args):
+            return 0
+
+    notified = []
+    minimized = []
+    monkeypatch.setattr(tdx, "USER32", FakeUser32())
+    monkeypatch.setattr(tdx, "_login_if_needed", lambda *_a: (101, "already_logged_in"))
+    monkeypatch.setattr(tdx, "_open_download_dialog", lambda *_a: 303)
+    monkeypatch.setattr(tdx, "_configure_download", lambda *_a: {"ok": True})
+    monkeypatch.setattr(tdx, "_start_and_wait", lambda *_a: {"evidence": "button_reenabled_after_disabled"})
+    monkeypatch.setattr(tdx, "_minimize_tdx_windows", lambda h: minimized.append(h) or {"ok": True, "minimized_hwnds": [h]})
+    monkeypatch.setattr(tdx, "_notify_download_result", lambda rep: notified.append(rep["status"]) or {"ok": True})
+    monkeypatch.setattr(tdx, "_write_report", lambda rep: tmp_path / "r.json")
+    monkeypatch.setattr(tdx.time, "sleep", lambda _: None)
+
+    rep = tdx.run(exe=Path("TdxW.exe"), tdx_root=tmp_path, timeout=30)
+    assert rep["status"] == "success"
+    assert minimized == [101]
+    assert notified == ["success"]
+    assert rep["post_download_minimize"] == {"ok": True, "minimized_hwnds": [101]}
+    assert rep["notification"] == {"ok": True}
+
