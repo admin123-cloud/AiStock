@@ -134,6 +134,16 @@ hotswitch = _YhLazyLoader(_yh_load_hotswitch)
 build_hotswitch_plan = _YhLazyCallable(_yh_load_build_hotswitch_plan)
 
 
+def _yh_load_cu_adapter():
+    """惰性加载 win-cu-bridge 适配器（容器或无插件环境自动回退 None）。"""
+    try:
+        from host_bridges import ths_cu_adapter
+
+        return ths_cu_adapter
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _runtime_dir(name: str) -> Path:
     """运行期产物目录（仓库外 runtime 树；utils.paths 可用时走它）。"""
     try:
@@ -2226,6 +2236,40 @@ def _yh_main_window() -> Optional[dict[str, Any]]:
     return best
 
 
+def _yh_main_window_minimized() -> Optional[dict[str, Any]]:
+    """探测被最小化到任务栏的 happ/lumi 主窗（IsIconic=True，过滤 IME 覆层）。"""
+    _require_windows()
+    pids = set(_yh_main_pids())
+    if not pids:
+        return None
+    cu = _yh_load_cu_adapter()
+    if cu is not None:
+        try:
+            cands = cu.find_lumi_main_windows(pids, include_minimized=True)
+            if cands:
+                return cands[0]
+        except Exception:  # noqa: BLE001
+            pass
+    best: Optional[dict[str, Any]] = None
+    for hwnd in _top_level_windows():
+        if _process_id(hwnd) not in pids or not _is_visible(hwnd):
+            continue
+        title = _window_text(hwnd)
+        if "UAC_InputIndicatorOverlayWnd" in title or "MSCTFIME" in title:
+            continue
+        is_iconic = bool(USER32.IsIconic(int(hwnd))) if USER32 is not None else False
+        if not is_iconic:
+            continue
+        left, top, right, bottom = _rect(hwnd)
+        width, height = right - left, bottom - top
+        cand = {"hwnd": int(hwnd), "pid": int(_process_id(hwnd)),
+                "rect": [left, top, right, bottom], "width": width, "height": height,
+                "area": max(0, width * height), "title": title, "minimized": True}
+        if best is None or (len(title) > len(str(best.get("title") or ""))):
+            best = cand
+    return best
+
+
 def _yh_enum_panels() -> list[dict[str, Any]]:
     """F12 交易面板枚举（xiadan PID 过滤 + IsWindowVisible + 宽>300）。
     面板句柄随重渲染变化 → 每次调用重新枚举，绝不缓存。"""
@@ -2444,18 +2488,56 @@ def _yh_ensure_quote_page(
     """确保同花顺AI主窗渲染完成、清除中心升级弹窗、切至「行情」页并返回顶栏「交易/券商」按钮坐标（免抢焦点后台优先）。"""
     steps: list[dict[str, Any]] = []
     hwnd = int(main_hwnd)
+    if IS_WINDOWS and USER32 is not None:
+        try:
+            if USER32.IsIconic(hwnd):
+                USER32.ShowWindow(hwnd, 9)  # SW_RESTORE：最小化主窗导致 PrintWindow 全黑
+                steps.append({"step": "quote_check_restore_minimized", "hwnd": hwnd})
+                time.sleep(0.5)
+        except Exception:  # noqa: BLE001
+            pass
     time.sleep(0.5)
 
     # 1) 轮询等待主窗从冷启动黑屏渲染就绪，期间若发现中心升级说明弹窗自动安全清除
     ready_deadline = time.monotonic() + max(10.0, float(wait_seconds))
+    max_extended_deadline = ready_deadline + 6.0
     quote_hit: Optional[dict[str, Any]] = None
     esc_tried = False
     popup_dismissed = 0
     attempt = 0
+    blank_frames = 0
+    blank_extended = False
 
     while time.monotonic() < ready_deadline:
         attempt += 1
+        if IS_WINDOWS and USER32 is not None:
+            try:
+                if USER32.IsIconic(hwnd):
+                    USER32.ShowWindow(hwnd, 9)
+                    steps.append({"step": "quote_check_restore_minimized", "hwnd": hwnd, "attempt": attempt})
+                    time.sleep(0.4)
+            except Exception:  # noqa: BLE001
+                pass
         cap = _yh_capture_window_screen(hwnd, "lumi_quote_check")
+        if cap.get("is_uniform_blank"):
+            blank_frames += 1
+            steps.append({
+                "step": "ocr_quote_check_blank",
+                "attempt": attempt,
+                "blank_frames": blank_frames,
+                "is_iconic": bool(cap.get("is_iconic")),
+            })
+            if not blank_extended and ready_deadline < max_extended_deadline:
+                ready_deadline = min(max_extended_deadline, ready_deadline + 4.0)
+                blank_extended = True
+            if blank_frames in (2, 4) and IS_WINDOWS and USER32 is not None:
+                try:
+                    USER32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE 唤醒无焦点绘制
+                except Exception:  # noqa: BLE001
+                    pass
+            time.sleep(0.6)
+            continue
+
         read = _yh_read_image(cap["path"])
         items = list(read.get("items") or [])
         w_px = int(cap.get("width") or 1920)
@@ -2585,7 +2667,7 @@ def _yh_login_accounts_via_quote_dropdown(
         if minimized:
             steps.append({"step": f"minimize_panels_before_{acct}", "hwnds": minimized})
 
-        trade_hit, q_steps = _yh_ensure_quote_page(hwnd, wait_seconds=12.0 if idx == 0 else 6.0)
+        trade_hit, q_steps = _yh_ensure_quote_page(hwnd, wait_seconds=18.0 if idx == 0 else 8.0)
         steps.extend(q_steps)
         if trade_hit is None:
             steps.append({"step": f"trade_menu_missing_{acct}"})
@@ -3102,14 +3184,32 @@ def _yh_owner_using(hwnd: Optional[int], *,
 
 def _yh_capture_window(hwnd: int, prefix: str) -> dict[str, Any]:
     """PrintWindow 离屏截图存 runtime/ths_client/<prefix>_时间戳.png
-    （PW_RENDERFULLCONTENT=2，不吃焦点，RDP 最小化可用；实现复用
-    services.ths_holdings_poll.print_window_image 同源，不复制）。"""
-    img = poll.print_window_image(int(hwnd))
+    （PW_RENDERFULLCONTENT=2，不吃焦点，RDP 最小化可用；优先经 win-cu-bridge
+    获取带 is_uniform_blank 空帧标记的截图，回退 services.ths_holdings_poll）。"""
+    cu = _yh_load_cu_adapter()
+    img = None
+    meta: dict[str, Any] = {}
+    if cu is not None and cu.is_available():
+        try:
+            img, meta = cu.capture_window_printwindow(int(hwnd))
+        except Exception:  # noqa: BLE001
+            img = None
+    if img is None:
+        img = poll.print_window_image(int(hwnd))
+    is_blank = bool(meta.get("is_uniform_blank")) if "is_uniform_blank" in meta else (
+        bool(cu.is_image_uniform_blank(img)) if cu is not None else False
+    )
     root = _yh_runtime_dir()
     root.mkdir(parents=True, exist_ok=True)
     path = root / _yh_stamped(prefix)
     img.save(path)
-    return {"path": str(path), "width": int(img.width), "height": int(img.height)}
+    return {
+        "path": str(path),
+        "width": int(img.width),
+        "height": int(img.height),
+        "is_uniform_blank": is_blank,
+        "is_iconic": bool(meta.get("is_iconic", False)),
+    }
 
 
 def _yh_read_image(png_path: str) -> dict[str, Any]:
@@ -3166,6 +3266,17 @@ def _yh_read_image(png_path: str) -> dict[str, Any]:
             out["errors"].append(f"{type(exc).__name__}: {exc}")
     if str(os.environ.get("AISTOCK_THS_DISABLE_OCR") or "").strip().lower() \
             not in {"1", "true", "yes", "on"}:
+        cu = _yh_load_cu_adapter()
+        if cu is not None and cu.is_available():
+            try:
+                bridge_res = cu.ocr_image_cached(str(png_path))
+                if not bridge_res.get("errors"):
+                    out["items"] = bridge_res.get("items") or []
+                    out["reader"] = bridge_res.get("reader")
+                    return out
+                out["errors"].extend(bridge_res.get("errors") or [])
+            except Exception as exc:  # noqa: BLE001
+                out["errors"].append(f"{type(exc).__name__}: {exc}")
         try:
             from rapidocr_onnxruntime import RapidOCR  # 桥接层同源本地 OCR
 

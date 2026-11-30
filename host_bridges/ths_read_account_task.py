@@ -39,10 +39,26 @@ DEFAULT_OUT_DIR = Path(r"F:\Aistock\runtime\ths_read_account")
 WM_GETTEXTLENGTH = 0x000E
 
 
+def _get_cu_adapter():
+    """惰性获取 win-cu-bridge 适配器（不可用返回 None，保持平滑降级）。"""
+    try:
+        from host_bridges import ths_cu_adapter
+
+        return ths_cu_adapter
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _hwnd_text_length(hwnd: int) -> int:
-    """仅读取 Win32 控件文本长度位（WM_GETTEXTLENGTH），绝不读取文本内容（凭证零接触）。"""
+    """仅读取 Win32 控件文本长度位（SendMessageTimeoutW 优先，绝不读取文本内容，凭证零接触）。"""
     if not hwnd or not tc.IS_WINDOWS or tc.USER32 is None:
         return 0
+    cu = _get_cu_adapter()
+    if cu is not None and cu.is_available():
+        try:
+            return int(cu.safe_window_text_length(int(hwnd), timeout_ms=800))
+        except Exception:  # noqa: BLE001
+            pass
     try:
         return int(tc.USER32.SendMessageW(int(hwnd), WM_GETTEXTLENGTH, 0, 0))
     except Exception:  # noqa: BLE001
@@ -56,42 +72,77 @@ def _inspect_panel_login_controls(panel_hwnd: int) -> dict[str, Any]:
         "password_remembered": False,
         "captcha_empty": False,
         "login_button_hwnd": 0,
+        "login_button_rect": [],
+        "login_button_name": "",
+        "saw_account": False,
+        "saw_password": False,
+        "saw_login_btn": False,
     }
+    saw_account = False
+    saw_password = False
+    saw_login_btn = False
+
+    def _consume_node(aid: str, ct_val: Any, name: str, native_hwnd: int, rect: list[int]) -> None:
+        nonlocal saw_account, saw_password, saw_login_btn
+        is_edit = ct_val in (50004, "Edit")
+        is_button = ct_val in (50000, "Button")
+        if aid == "1001" and is_edit:
+            saw_account = True
+        elif aid == "1012" and is_edit:
+            saw_password = True
+            # 仅看长度位 > 0，绝不读密码文本
+            info["password_remembered"] = _hwnd_text_length(native_hwnd) > 0
+        elif is_button and (aid == "1006" or ("登录" in name and not info["login_button_rect"])):
+            saw_login_btn = True
+            if native_hwnd and not info["login_button_hwnd"]:
+                info["login_button_hwnd"] = int(native_hwnd)
+            if len(rect) == 4 and (rect[2] > rect[0] and rect[3] > rect[1]):
+                info["login_button_rect"] = [int(v) for v in rect]
+            if name:
+                info["login_button_name"] = name
+        elif is_edit and ("验证" in name or aid in ("1003", "1015")):
+            if _hwnd_text_length(native_hwnd) == 0:
+                info["captcha_empty"] = True
+
     try:
-        from comtypes.client import CreateObject, GetModule
+        cu = _get_cu_adapter()
+        nodes = cu.scan_uia_tree(int(panel_hwnd), max_depth=8, max_nodes=400, visible_only=False, timeout_sec=4.0) if cu is not None else []
+        if nodes:
+            for n in nodes:
+                _consume_node(
+                    str(n.get("automation_id") or ""),
+                    n.get("control_type") or 0,
+                    str(n.get("name") or ""),
+                    int(n.get("native_hwnd") or 0),
+                    list(n.get("rect") or [0, 0, 0, 0]),
+                )
+        else:
+            from comtypes.client import CreateObject, GetModule
 
-        GetModule("UIAutomationCore.dll")
-        import comtypes.gen.UIAutomationClient as UIAC
+            GetModule("UIAutomationCore.dll")
+            import comtypes.gen.UIAutomationClient as UIAC
 
-        uia = CreateObject(UIAC.CUIAutomation, interface=UIAC.IUIAutomation)
-        root = uia.ElementFromHandle(int(panel_hwnd))
-        found = root.FindAll(getattr(UIAC, "TreeScope_Descendants", 4), uia.CreateTrueCondition())
-        ct_edit = getattr(UIAC, "UIA_EditControlTypeId", 50004)
-        ct_button = getattr(UIAC, "UIA_ButtonControlTypeId", 50000)
+            uia = CreateObject(UIAC.CUIAutomation, interface=UIAC.IUIAutomation)
+            root = uia.ElementFromHandle(int(panel_hwnd))
+            found = root.FindAll(getattr(UIAC, "TreeScope_Descendants", 4), uia.CreateTrueCondition())
+            for i in range(min(found.Length, 400)):
+                el = found.GetElement(i)
+                aid = str(getattr(el, "CurrentAutomationId", "") or "")
+                ct = int(getattr(el, "CurrentControlType", 0) or 0)
+                name = str(getattr(el, "CurrentName", "") or "")
+                native_hwnd = int(getattr(el, "CurrentNativeWindowHandle", 0) or 0)
+                try:
+                    rc = el.CurrentBoundingRectangle
+                    rect = [int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)]
+                except Exception:  # noqa: BLE001
+                    rect = [0, 0, 0, 0]
+                _consume_node(aid, ct, name, native_hwnd, rect)
 
-        saw_account = False
-        saw_password = False
-        saw_login_btn = False
-        for i in range(min(found.Length, 400)):
-            el = found.GetElement(i)
-            aid = str(getattr(el, "CurrentAutomationId", "") or "")
-            ct = int(getattr(el, "CurrentControlType", 0) or 0)
-            name = str(getattr(el, "CurrentName", "") or "")
-            native_hwnd = int(getattr(el, "CurrentNativeWindowHandle", 0) or 0)
-            if aid == "1001" and ct == ct_edit:
-                saw_account = True
-            elif aid == "1012" and ct == ct_edit:
-                saw_password = True
-                # 仅看长度位 > 0，绝不读密码文本
-                info["password_remembered"] = _hwnd_text_length(native_hwnd) > 0
-            elif aid == "1006" and ct == ct_button:
-                saw_login_btn = True
-                info["login_button_hwnd"] = native_hwnd
-            elif ct == ct_edit and ("验证" in name or aid in ("1003", "1015")):
-                if _hwnd_text_length(native_hwnd) == 0:
-                    info["captcha_empty"] = True
-
-        info["is_login_page"] = sum([saw_account, saw_password, saw_login_btn]) >= 2
+        # 三锚安全门禁：仅凭普通界面 Buttons 不能误判为登录页，至少含账号(1001)或密码(1012)之一
+        info["saw_account"] = saw_account
+        info["saw_password"] = saw_password
+        info["saw_login_btn"] = saw_login_btn
+        info["is_login_page"] = (saw_account or saw_password) and sum([saw_account, saw_password, saw_login_btn]) >= 2
     except Exception as exc:  # noqa: BLE001
         info["inspect_error"] = type(exc).__name__
     return info
@@ -162,6 +213,14 @@ def _click_panel_login_button(login_button_hwnd: int) -> dict[str, Any]:
     left, top, right, bottom = tc._rect(h)
     cx = max(1, (right - left) // 2)
     cy = max(1, (bottom - top) // 2)
+    cu = _get_cu_adapter()
+    if cu is not None and cu.is_available():
+        try:
+            bg_res = cu.post_bg_click(h, cx, cy)
+            if bg_res.get("ok"):
+                return bg_res
+        except Exception:  # noqa: BLE001
+            pass
     if tc.IS_WINDOWS and tc.USER32 is not None and hasattr(tc.USER32, "PostMessageW"):
         try:
             lparam = ((cy & 0xFFFF) << 16) | (cx & 0xFFFF)
@@ -173,6 +232,124 @@ def _click_panel_login_button(login_button_hwnd: int) -> dict[str, Any]:
         except Exception:  # noqa: BLE001
             pass
     return {"ok": True, "via": "physical_fallback", **tc._yh_click_window(h, [float(cx), float(cy)])}
+
+
+def _click_panel_login_fallback(panel_hwnd: int, login_info: dict[str, Any]) -> dict[str, Any]:
+    """当登录按钮为无句柄自绘控件(login_button_hwnd==0)时的多级静默兜底点击：
+    严格校验登录页三锚指纹(1001/1012 + is_login_page + password_remembered + not captcha_empty)，
+    绝不触碰任何非登录交易按钮。依次尝试 UIA Invoke -> UIA Rect PostMessage -> PrintWindow+OCR 定位。"""
+    if (
+        not login_info.get("is_login_page")
+        or not login_info.get("password_remembered")
+        or login_info.get("captcha_empty")
+    ):
+        return {"ok": False, "reason": "login_guard_rejected_fallback"}
+    if not (login_info.get("saw_account") or login_info.get("saw_password")):
+        return {"ok": False, "reason": "login_anchor_missing"}
+
+    ph = int(panel_hwnd or 0)
+    if ph <= 0:
+        return {"ok": False, "reason": "missing_login_button_hwnd"}
+
+    cu = _get_cu_adapter()
+    # 1) UIA InvokePattern 静默触发（无需控件原生 HWND）
+    if cu is not None:
+        try:
+            inv = cu.invoke_uia_login_button(ph, autoid="1006", name_contains="登录")
+            if inv.get("ok"):
+                return inv
+        except Exception:  # noqa: BLE001
+            pass
+
+    # 2) UIA 矩形坐标转面板客户区坐标，后台 PostMessageW 点击
+    btn_rect = list(login_info.get("login_button_rect") or [])
+    if len(btn_rect) == 4 and btn_rect[2] > btn_rect[0] and btn_rect[3] > btn_rect[1]:
+        p_left, p_top, _p_right, _p_bottom = tc._rect(ph)
+        rel_x = max(1, ((int(btn_rect[0]) + int(btn_rect[2])) // 2) - int(p_left))
+        rel_y = max(1, ((int(btn_rect[1]) + int(btn_rect[3])) // 2) - int(p_top))
+        if cu is not None:
+            try:
+                bg_res = cu.post_bg_click(ph, rel_x, rel_y)
+                if bg_res.get("ok"):
+                    return {**bg_res, "via": "uia_rect_postmessage"}
+            except Exception:  # noqa: BLE001
+                pass
+        return {"ok": True, "via": "uia_rect_click", **tc._yh_click_window(ph, [float(rel_x), float(rel_y)])}
+
+    # 3) PrintWindow + LocalOcrEngine 定位登录页下半区「登录」按钮（绝不误点顶栏）
+    if cu is not None:
+        try:
+            img, meta = cu.capture_window_printwindow(ph)
+            if not meta.get("is_uniform_blank"):
+                ocr_res = cu.ocr_image_cached(img)
+                h_px = int(meta.get("height") or getattr(img, "height", 0) or 400)
+                w_px = int(meta.get("width") or getattr(img, "width", 0) or 500)
+                for it in ocr_res.get("items") or []:
+                    txt = str(it.get("text") or "").replace(" ", "")
+                    x = float(it.get("x") or 0.0)
+                    y = float(it.get("y") or 0.0)
+                    if txt in ("登录", "立即登录", "确定登录") and y >= h_px * 0.45 and 0 < x < w_px:
+                        bg_res = cu.post_bg_click(ph, int(round(x)), int(round(y)))
+                        if bg_res.get("ok"):
+                            return {**bg_res, "via": "ocr_login_postmessage", "ocr_text": txt}
+        except Exception:  # noqa: BLE001
+            pass
+
+    return {"ok": False, "reason": "missing_login_button_hwnd"}
+
+
+def _find_or_restore_main_window(
+    wait_seconds: float,
+    steps: Optional[list[dict[str, Any]]] = None,
+) -> Optional[dict[str, Any]]:
+    """等待 happ/lumi 主窗可见；若检测到主窗被最小化到任务栏(IsIconic)，自动 SW_RESTORE 恢复。
+    保持经由 tc._wait_for(tc._yh_main_window, ...) 轮询，兼容现有测试桩与标准退避。"""
+    min_fn = getattr(tc, "_yh_main_window_minimized", None)
+
+    def _probe_or_restore() -> Optional[dict[str, Any]]:
+        win = tc._yh_main_window()
+        if win is not None:
+            return win
+        if callable(min_fn):
+            try:
+                min_win = min_fn()
+            except Exception:  # noqa: BLE001
+                min_win = None
+            if min_win is not None:
+                restore_res = _activate_and_raise_window(int(min_win["hwnd"]))
+                if steps is not None:
+                    steps.append({
+                        "step": "restore_minimized_main_window",
+                        "hwnd": int(min_win["hwnd"]),
+                        "title": min_win.get("title"),
+                        **restore_res,
+                    })
+                time.sleep(0.45)
+                return tc._yh_main_window()
+        return None
+
+    # 若测试桩替换了 tc._wait_for 或主窗在最小化后已恢复，先经过 tc._wait_for(tc._yh_main_window, ...)
+    # 再在无果时兜底最小化探测（若当前确有最小化窗口则先瞬时恢复再交回 _wait_for）。
+    if callable(min_fn):
+        try:
+            initial_min = min_fn()
+        except Exception:  # noqa: BLE001
+            initial_min = None
+        if initial_min is not None and tc._yh_main_window() is None:
+            restore_res = _activate_and_raise_window(int(initial_min["hwnd"]))
+            if steps is not None:
+                steps.append({
+                    "step": "restore_minimized_main_window",
+                    "hwnd": int(initial_min["hwnd"]),
+                    "title": initial_min.get("title"),
+                    **restore_res,
+                })
+            time.sleep(0.45)
+
+    win = tc._wait_for(tc._yh_main_window, float(wait_seconds), 0.5)
+    if win is not None:
+        return win
+    return _probe_or_restore()
 
 
 def bootstrap_cold_start(
@@ -209,12 +386,14 @@ def bootstrap_cold_start(
         result["reason"] = f"{type(exc).__name__}: {exc}"
         return result
 
-    # 2) 等待主窗口出现；若停留在主程序「登录」框，等待其自动登录跳转，超时则 fail-closed
-    main_win = tc._wait_for(tc._yh_main_window, min(main_wait, 15.0), 0.5)
+    # 2) 等待主窗口出现；若被最小化到任务栏则自动恢复，若停留在主程序「登录」框则等待其自动登录，超时 fail-closed
+    main_win = _find_or_restore_main_window(min(main_wait, 15.0), steps)
     if main_win is None:
         result["status"] = "main_window_not_found"
         result["reason"] = "happ.exe 运行但未发现可见主窗口"
         return result
+    if any(s.get("step") == "restore_minimized_main_window" for s in steps):
+        result["interacted"] = True
     steps.append({"step": "main_window", "hwnd": main_win["hwnd"], "title": main_win.get("title")})
 
     if "登录" in str(main_win.get("title") or ""):
@@ -375,7 +554,13 @@ def bootstrap_cold_start(
             result["reason"] = "交易面板存在未填写验证码，fail-closed 等待人工登录"
             return result
 
-        click_res = _click_panel_login_button(int(login_info.get("login_button_hwnd") or 0))
+        btn_hwnd = int(login_info.get("login_button_hwnd") or 0)
+        if btn_hwnd > 0:
+            click_res = _click_panel_login_button(btn_hwnd)
+        else:
+            click_res = _click_panel_login_fallback(int(panel["hwnd"]), login_info)
+            if not click_res.get("ok") and click_res.get("reason") == "missing_login_button_hwnd":
+                click_res = _click_panel_login_button(0)
         steps.append({"step": "panel_login_click", **click_res})
         result["interacted"] = True
         if not click_res.get("ok"):
@@ -1013,25 +1198,38 @@ def run_multi_account_task(
         raise ValueError("accounts 不能为空")
 
     bootstrap: Optional[dict[str, Any]] = None
+    bootstrap_degraded = False
     if cold_start:
         bootstrap = bootstrap_cold_start(happ_exe=happ_exe, accounts=ordered)
         if not bootstrap.get("ready"):
-            summary = {
-                "schema": tc.SCHEMA,
-                "command": "read-multi-account-task",
-                "yuanhang": True,
-                "generated_at": datetime.now(BJ_TZ).isoformat(),
-                "credentials_touched": False,
-                "accounts_requested": ordered,
-                "switch_dry_run": bool(switch_dry_run),
-                "status": bootstrap.get("status", "bootstrap_failed"),
-                "rc": 4,
-                "reason": bootstrap.get("reason"),
-                "bootstrap": bootstrap,
-                "accounts": {},
-            }
-            _write_named_report(out_dir, "latest_multi.json", summary)
-            return summary
+            fallback_active = _detect_active_account(happ_exe)
+            # 双账号容错降级：若至少有一个目标账号（如 acct2）已处于可采集已登录态，
+            # 不得一刀切丢弃全部账号；保留可用账号采集并单独落盘未登录账号失败状态。
+            if (
+                fallback_active in ordered
+                and bootstrap.get("status") != "need_manual_main_login"
+            ):
+                bootstrap_degraded = True
+                bootstrap["degraded_continue"] = True
+                bootstrap["degraded_active_account"] = fallback_active
+                ordered = [fallback_active] + [a for a in ordered if a != fallback_active]
+            else:
+                summary = {
+                    "schema": tc.SCHEMA,
+                    "command": "read-multi-account-task",
+                    "yuanhang": True,
+                    "generated_at": datetime.now(BJ_TZ).isoformat(),
+                    "credentials_touched": False,
+                    "accounts_requested": ordered,
+                    "switch_dry_run": bool(switch_dry_run),
+                    "status": bootstrap.get("status", "bootstrap_failed"),
+                    "rc": 4,
+                    "reason": bootstrap.get("reason"),
+                    "bootstrap": bootstrap,
+                    "accounts": {},
+                }
+                _write_named_report(out_dir, "latest_multi.json", summary)
+                return summary
         if bootstrap.get("interacted") and wait_idle_after_bootstrap > 0:
             guard_wait = _wait_for_owner_guard_clear(
                 wait_idle_after_bootstrap,
@@ -1092,7 +1290,7 @@ def run_multi_account_task(
                     # 半热启动场景：仅登录 1 个账号时面板无多账号切换器 ComboBox(2322)，
                     # 自动最小化面板 → 经主窗顶栏交易下拉菜单点击该已记住账号登录上线并复验。
                     if isinstance(switch_rep, dict) and switch_rep.get("status") == "combobox_absent":
-                        main_win = tc._yh_main_window()
+                        main_win = _find_or_restore_main_window(3.0)
                         if main_win is not None:
                             nav_panel, nav_steps = tc._yh_login_accounts_via_quote_dropdown(
                                 main_win["hwnd"], [acct], login_settle_wait=15.0,
