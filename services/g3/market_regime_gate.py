@@ -43,6 +43,180 @@ R51_MAX_STEP_RATIO = AR1_MAX_STEP_RATIO
 R51_DEADBAND_RATIO = AR1_DEADBAND_RATIO
 
 _INDEX_CACHE: dict[str, Any] = {"expires_at": 0.0, "date_key": None, "payload": None}
+_AR1_REGIME_CACHE: dict[str, Any] = {"expires_at": 0.0, "date_key": None, "payload": None}
+
+
+def compute_ar1_five_state_from_series(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """纯函数实现 AR4.8 回测 `_build_ar1_regimes` 五态滞回状态机（N=2 快防守 / N=3 稳进攻）。
+
+    输入 rows 按 trade_date 升序排列，每行含：
+      trade_date, idx_close (000001.SH), above_ma20_pct (0~100), total_amt
+    严格对齐 scripts/ar1_alpha_experiment.py lines 95-119。
+    """
+    ordered = sorted(
+        [r for r in rows if r.get("trade_date") and float(r.get("idx_close") or 0.0) > 0],
+        key=lambda x: str(x["trade_date"])[:10],
+    )
+    if len(ordered) < 21:
+        return {"available": False, "reason": f"insufficient_days:{len(ordered)}"}
+
+    closes = [float(r["idx_close"]) for r in ordered]
+    breadths = [
+        float(r["above_ma20_pct"]) if r.get("above_ma20_pct") is not None else 50.0
+        for r in ordered
+    ]
+    amts = [float(r.get("total_amt") or 0.0) for r in ordered]
+
+    n = len(ordered)
+    raw_def: list[int] = []
+    raw_off: list[int] = []
+    mom20_list: list[float] = []
+    ma20_list: list[float] = []
+    vr_list: list[float] = []
+
+    for i in range(n):
+        w_start = max(0, i - 19)
+        w_cls = closes[w_start : i + 1]
+        ma20 = sum(w_cls) / len(w_cls) if len(w_cls) >= 10 else closes[i]
+        ma20_list.append(ma20)
+        mom20 = ((closes[i] / closes[i - 20] - 1.0) * 100.0) if (i >= 20 and closes[i - 20] > 0) else 0.0
+        mom20_list.append(mom20)
+
+        a_start = max(0, i - 4)
+        w_amts = amts[a_start : i + 1]
+        ma5_amt = sum(w_amts) / len(w_amts) if len(w_amts) >= 3 else amts[i]
+        vr = amts[i] / (ma5_amt + 1.0) if ma5_amt > 0 else 1.0
+        vr_list.append(vr)
+
+        b = breadths[i]
+        r_def = 1 if (b < 30.0 or (closes[i] < ma20 and mom20 < -2.0)) else 0
+        r_off = 1 if (b >= 52.0 and closes[i] > ma20 and mom20 > 1.0) else 0
+        raw_def.append(r_def)
+        raw_off.append(r_off)
+
+    d2 = (raw_def[-1] + raw_def[-2]) == 2 if n >= 2 else False
+    o3 = (raw_off[-1] + raw_off[-2] + raw_off[-3]) == 3 if n >= 3 else False
+    b_last = breadths[-1]
+    m20_last = mom20_list[-1]
+    vr_last = vr_list[-1]
+
+    if d2 and b_last <= 18.0:
+        phase_5 = "extreme_panic"
+    elif d2 or b_last < 25.0:
+        phase_5 = "defensive"
+    elif o3 and b_last >= 75.0 and m20_last >= 6.0 and vr_last >= 1.05:
+        phase_5 = "extreme_offensive"
+    elif o3:
+        phase_5 = "offensive"
+    else:
+        phase_5 = "balanced"
+
+    if phase_5 in ("extreme_panic", "defensive"):
+        regime_3 = "defensive"
+    elif phase_5 in ("extreme_offensive", "offensive"):
+        regime_3 = "offensive"
+    else:
+        regime_3 = "balanced"
+
+    return {
+        "available": True,
+        "trade_date": str(ordered[-1]["trade_date"])[:10],
+        "regime": regime_3,
+        "phase_5": phase_5,
+        "idx_close": round(closes[-1], 2),
+        "idx_ma20": round(ma20_list[-1], 2),
+        "idx_mom20_pct": round(m20_last, 2),
+        "above_ma20_pct": round(b_last, 2),
+        "amt_ratio_5d": round(vr_last, 2),
+        "def2_confirmed": bool(d2),
+        "off3_confirmed": bool(o3),
+    }
+
+
+def evaluate_ar1_five_state_regime(
+    ref_date_str: str,
+    *,
+    daily_series_fetcher: Optional[Callable[[str], Sequence[Mapping[str, Any]]]] = None,
+) -> dict[str, Any]:
+    """从 ClickHouse 实时计算与 AR4.8 回测 `_build_ar1_regimes` 100% 一致的五态择时结果（300s 缓存）。"""
+    now_mono = time.monotonic()
+    if (
+        daily_series_fetcher is None
+        and _AR1_REGIME_CACHE["payload"] is not None
+        and _AR1_REGIME_CACHE["date_key"] == ref_date_str
+        and now_mono < float(_AR1_REGIME_CACHE["expires_at"])
+    ):
+        return dict(_AR1_REGIME_CACHE["payload"])
+
+    if daily_series_fetcher is not None:
+        try:
+            rows = daily_series_fetcher(ref_date_str)
+            return compute_ar1_five_state_from_series(rows)
+        except Exception as exc:
+            return {"available": False, "reason": str(exc)}
+
+    try:
+        from services.mining.ar4_macro_service import _ch_query_df
+
+        ref_dt = datetime.strptime(ref_date_str[:10], "%Y-%m-%d").date()
+        since_idx = (ref_dt - timedelta(days=110)).strftime("%Y-%m-%d")
+        since_stk = (ref_dt - timedelta(days=90)).strftime("%Y-%m-%d")
+        # 严格只读已收盘日线（<= ref_date_str）
+        idx_df = _ch_query_df(
+            f"""
+            SELECT toString(trade_date) AS trade_date, close AS idx_close
+            FROM stock.kline_daily FINAL
+            WHERE code = '000001.SH'
+              AND trade_date >= '{since_idx}'
+              AND trade_date <= '{ref_date_str[:10]}'
+              AND close > 0
+            ORDER BY trade_date
+            """,
+            timeout=10,
+        )
+        if idx_df is None or len(idx_df) < 21:
+            return {"available": False, "reason": "ch_index_insufficient"}
+
+        # 全市场 A 股（与 feature_store 相同口径：仅个股、排除指数）每日站上 MA20 宽度与总成交额
+        brd_df = _ch_query_df(
+            f"""
+            WITH stock_ma AS (
+                SELECT
+                    code,
+                    trade_date,
+                    close,
+                    amount,
+                    avg(close) OVER (PARTITION BY code ORDER BY trade_date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS ma20,
+                    count() OVER (PARTITION BY code ORDER BY trade_date ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) AS cnt20
+                FROM stock.kline_daily FINAL
+                WHERE trade_date >= '{since_stk}'
+                  AND trade_date <= '{ref_date_str[:10]}'
+                  AND close > 0
+                  AND (startsWith(code, '00') OR startsWith(code, '30') OR startsWith(code, '60') OR startsWith(code, '68'))
+            )
+            SELECT
+                toString(trade_date) AS trade_date,
+                round(avgIf(close > ma20, cnt20 >= 20) * 100.0, 2) AS above_ma20_pct,
+                sum(amount) AS total_amt
+            FROM stock_ma
+            GROUP BY trade_date
+            HAVING countIf(cnt20 >= 20) >= 1000
+            ORDER BY trade_date
+            """,
+            timeout=15,
+        )
+        if brd_df is None or brd_df.empty:
+            return {"available": False, "reason": "ch_breadth_empty"}
+
+        merged = idx_df.merge(brd_df, on="trade_date", how="inner").tail(45)
+        res = compute_ar1_five_state_from_series(merged.to_dict(orient="records"))
+        if res.get("available"):
+            _AR1_REGIME_CACHE["date_key"] = ref_date_str
+            _AR1_REGIME_CACHE["expires_at"] = now_mono + 300.0
+            _AR1_REGIME_CACHE["payload"] = dict(res)
+        return res
+    except Exception as exc:
+        return {"available": False, "reason": str(exc)}
 _TURNOVER_CACHE: dict[str, Any] = {"expires_at": 0.0, "date_key": None, "payload": None}
 _INDEX_CACHE_TTL_SEC = 120.0
 
@@ -572,15 +746,50 @@ def evaluate_market_regime_gate(
         warnings.append(f"上证 60 日动量 {mom60 * 100:.1f}% > 5%（短线涨幅偏快，注意结合 ERP 与国家队分位控仓）")
 
     # 6. 映射 AR4.8 大盘五态细分与 A 股风险警戒水位
+    # 生产实盘（未注入测试 mock index_fetcher / mood_dir 时）优先采用与 AR4.8 回测 `_build_ar1_regimes`
+    # 100% 一致的五态滞回状态机（000001.SH + 全市场 MA20 宽度 + N=2 快防守 / N=3 稳进攻）。
+    ar1_sm: dict[str, Any] = {"available": False}
+    if index_fetcher is None and mood_dir is None:
+        ar1_sm = evaluate_ar1_five_state_regime(ref_date_str)
+        if ar1_sm.get("available"):
+            regime = str(ar1_sm["regime"])
+            if breadth_src.get("above_ma20_pct") is None and ar1_sm.get("above_ma20_pct") is not None:
+                breadth_src["above_ma20_pct"] = ar1_sm["above_ma20_pct"]
+                breadth_src["date"] = ar1_sm.get("trade_date")
+                breadth_src["status"] = "fresh"
+            reasons.insert(
+                0,
+                f"AR1 五态状态机({ar1_sm['trade_date']})确认 `{ar1_sm['phase_5']}`"
+                f"（上证20d动量 {ar1_sm['idx_mom20_pct']:+.2f}% · 宽度 {ar1_sm['above_ma20_pct']:.2f}% · "
+                f"N=2防守={ar1_sm['def2_confirmed']} / N=3进攻={ar1_sm['off3_confirmed']}）",
+            )
+
     allow_new_mainwave = regime != "defensive"
 
-    # 五态细分识别（在三档基础态之上叠加极端恐慌与极端高潮两个极端态）
+    # 五态细分识别（若 AR1 状态机可用则直接采用其五态；否则回退三档+情绪细分）
     ld_cnt = int(mood_src.get("limit_down_count") or 0) if mood_src.get("status") == "fresh" else 0
     lu_cnt = int(mood_src.get("limit_up_count") or 0) if mood_src.get("status") == "fresh" else 0
     sr_val = _safe_float(mood_src.get("seal_rate")) if mood_src.get("status") == "fresh" else None
     ma20_val = _safe_float(breadth_src.get("above_ma20_pct")) if breadth_src.get("status") == "fresh" else None
 
-    if regime == "defensive" and ld_cnt >= 80 and ld_cnt > lu_cnt and (ma20_val is None or ma20_val <= 18.0):
+    if ar1_sm.get("available"):
+        phase_5 = str(ar1_sm["phase_5"])
+        if phase_5 == "extreme_panic":
+            regime_label = "极端防守·恐慌冰点"
+            tone = "red"
+            action_summary = "AR4.8 实证：个股硬锁 0%（严禁左侧抢跑）· 100% 切入 AllVol_18% 逆波 ETF + 南向港科滤网；宽度≤18%进入冰点戒备，待双创 30m 右侧阳线确认再触发反抽"
+        elif phase_5 == "extreme_offensive":
+            regime_label = "极端进攻·情绪高潮"
+            tone = "emerald"
+            action_summary = "AR4.8 实证：维持国家队动态股仓上限（0/35/50/65%）顺势持有 + 同步盯防 ERP<5% 逃顶警戒"
+        else:
+            meta_map = {
+                "offensive": ("主升进攻·趋势上升", "emerald", "AR4.8 实证（右侧进攻窗）：按国家队250日分位动态调节股仓（0/35/50/65%）配 CleanDual AB混合个股 + 剩余配 A股宽基 Top2 ETF"),
+                "balanced": ("横盘平衡·结构轮动", "amber", "AR4.8 实证（横盘平衡态）：停止新开进攻个股（已有进攻趋势持仓按日收盘-10%追踪继续持有），其余资金配 AllVol_18% 非A股逆波 ETF"),
+                "defensive": ("防守退潮·趋势下跌", "red", "AR4.8 实证（防守退潮浪）：个股硬锁 0%，非目标旧股清退并切入 AllVol_18% 逆波 ETF"),
+            }
+            regime_label, tone, action_summary = meta_map[regime]
+    elif regime == "defensive" and ld_cnt >= 80 and ld_cnt > lu_cnt and (ma20_val is None or ma20_val <= 18.0):
         phase_5 = "extreme_panic"
         regime_label = "极端防守·恐慌冰点"
         tone = "red"
@@ -664,5 +873,6 @@ def evaluate_market_regime_gate(
             "market_mood": mood_src,
             "index_r51": idx_r51,
             "turnover_forecast": turnover_src,
+            "ar1_state_machine": ar1_sm,
         },
     }

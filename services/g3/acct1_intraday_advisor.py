@@ -593,7 +593,7 @@ def run_acct1_advisor(
         try:
             from services.mining.panic_rebound_monitor import evaluate_panic_rebound_signal
 
-            panic_sig = evaluate_panic_rebound_signal(market_gate=market_gate)
+            panic_sig = evaluate_panic_rebound_signal(market_gate=market_gate, now_bj=now)
         except Exception:
             panic_sig = None
         radar = build_ar3_dual_core_radar(market_gate=market_gate, panic_signal=panic_sig, force_refresh=False)
@@ -804,8 +804,13 @@ def run_acct1_advisor(
         if not in_buy_window:
             skipped.append({"code": c6, "side": "BUY", "reason": "after_1445_buy_cutoff"})
             continue
-        # AR4.6 终极红线：非进攻期绝对禁止推送任何 A 股个股买单
-        if not is_offensive and not is_etf:
+        # AR4.8 终极红线：非进攻期仅放行已通过 30m 确认且不在 i+6 冷却锁内的冰点白盒个股买单，其余 A 股买单一律拦截
+        is_panic_stock_buy = (
+            bool(plan.get("panic_triggered"))
+            and not bool((plan.get("panic_campaign") or {}).get("in_cooldown"))
+            and str(b.get("entry_rule") or "") == "panic_30m_ab_blend"
+        )
+        if not is_offensive and not is_etf and not is_panic_stock_buy:
             skipped.append({"code": c6, "side": "BUY", "reason": "ar45_defensive_block_a_stock"})
             continue
         # AI 排雷严格版硬门禁：个股买单红灯 / 黄灯≤2 / ST / 近12月刚摘帽禁止入待填单与推微信

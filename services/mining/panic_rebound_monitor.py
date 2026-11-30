@@ -192,13 +192,44 @@ EXIT_TRAIL_DD_PCT = -3.5
 EXIT_TAKE_PROFIT_PCT = 12.0
 EXIT_BREADTH_TARGET = 38.0
 
-_M30_CACHE: dict[str, Any] = {"expires_at": 0.0, "date": "", "payload": None}
+_M30_CACHE: dict[str, Any] = {"expires_at": 0.0, "date": "", "slot": "", "payload": None}
 _M30_LOCK = threading.Lock()
+VALID_30M_TRIGGER_HMS: frozenset[str] = frozenset({"10:30", "11:00", "11:30", "13:30", "14:00", "14:30"})
+
+
+def _current_closed_30m_slot(now_dt: datetime) -> str:
+    d_str = now_dt.strftime("%Y-%m-%d")
+    hhmm = now_dt.strftime("%H:%M")
+    if hhmm < "10:00":
+        return f"{d_str} PRE"
+    if hhmm <= "11:30":
+        mins = (now_dt.hour * 60 + now_dt.minute) // 30 * 30
+        return f"{d_str} {mins // 60:02d}:{mins % 60:02d}"
+    if hhmm < "13:30":
+        return f"{d_str} 11:30"
+    if hhmm <= "15:00":
+        mins = (now_dt.hour * 60 + now_dt.minute) // 30 * 30
+        return f"{d_str} {mins // 60:02d}:{mins % 60:02d}"
+    return f"{d_str} 15:00"
 
 
 def _fetch_tx_m30_bars(tx_sym: str, count: int = 16) -> list[tuple[str, str, float, float]]:
-    """拉取腾讯 30m K 线，返回 [(YYYY-MM-DD, HH:MM, open, close), ...]。"""
-    url = f"https://ifzq.gtimg.cn/appstock/app/kline/mkline?param={tx_sym},m30,,{count}"
+    """拉取腾讯 30m K 线，返回 [(YYYY-MM-DD, HH:MM, open, close), ...]。优先走三入口容错 proxy 通道。"""
+    try:
+        from utils.market_sources import tencent_kline
+
+        res = tencent_kline.fetch_minute_kline(tx_sym, "m30", count)
+        out_v: list[tuple[str, str, float, float]] = []
+        for r in res.get("rows") or []:
+            dt_s = str(r.get("datetime") or "")
+            if len(dt_s) >= 16:
+                out_v.append((dt_s[:10], dt_s[11:16], float(r["open"]), float(r["close"])))
+        if out_v:
+            return out_v
+    except Exception:
+        pass
+
+    url = f"https://proxy.finance.qq.com/ifzqgtimg/appstock/app/kline/mkline?param={tx_sym},m30,,{count}"
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=4.0) as resp:
         doc = json.loads(resp.read().decode("utf-8"))
@@ -215,17 +246,36 @@ def _fetch_tx_m30_bars(tx_sym: str, count: int = 16) -> list[tuple[str, str, flo
     return out
 
 
-def _evaluate_live_30m_confirmation(today_bj: str, cyb_prev_close: Optional[float], zz_prev_close: Optional[float]) -> dict[str, Any]:
-    """实时评估 10:30~14:30 已收盘 30m K线双指收阳且均涨 >= +0.80%（60s 缓存）。"""
+def _evaluate_live_30m_confirmation(
+    today_bj: str,
+    cyb_prev_close: Optional[float],
+    zz_prev_close: Optional[float],
+    *,
+    now_bj: Optional[datetime] = None,
+    bars_fetcher: Optional[Callable[[str, int], list[tuple[str, str, float, float]]]] = None,
+) -> dict[str, Any]:
+    """实时评估 10:30~14:30 严格已闭合 30m K线双指收阳且均涨 >= +0.80%（跨 30m 槽位自动刷新缓存）。"""
+    now_dt = now_bj or datetime.now(BJ_TZ)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=BJ_TZ)
+    slot = _current_closed_30m_slot(now_dt)
     now_mono = time.monotonic()
-    with _M30_LOCK:
-        if _M30_CACHE["payload"] is not None and _M30_CACHE["date"] == today_bj and now_mono < float(_M30_CACHE["expires_at"]):
-            return dict(_M30_CACHE["payload"])
 
+    if bars_fetcher is None:
+        with _M30_LOCK:
+            if (
+                _M30_CACHE["payload"] is not None
+                and _M30_CACHE["date"] == today_bj
+                and _M30_CACHE.get("slot") == slot
+                and now_mono < float(_M30_CACHE["expires_at"])
+            ):
+                return dict(_M30_CACHE["payload"])
+
+    fetch_fn = bars_fetcher or _fetch_tx_m30_bars
     res: dict[str, Any] = {"available": False, "triggered_30m": False, "trigger_30m_hm": None, "trigger_30m_avg_pct": None}
     try:
-        b_cyb = _fetch_tx_m30_bars("sz399006", 16)
-        b_zz = _fetch_tx_m30_bars("sh000852", 16)
+        b_cyb = fetch_fn("sz399006", 16)
+        b_zz = fetch_fn("sh000852", 16)
         prev_cyb = cyb_prev_close
         prev_zz = zz_prev_close
         if not prev_cyb:
@@ -235,14 +285,25 @@ def _evaluate_live_30m_confirmation(today_bj: str, cyb_prev_close: Optional[floa
             prev_rows = [r[3] for r in b_zz if r[0] < today_bj]
             prev_zz = prev_rows[-1] if prev_rows else None
 
-        m_cyb = {hm: (o, c) for d, hm, o, c in b_cyb if d == today_bj}
-        m_zz = {hm: (o, c) for d, hm, o, c in b_zz if d == today_bj}
-        hms = sorted(set(m_cyb) & set(m_zz))
-        if hms and prev_cyb and prev_zz and prev_cyb > 0 and prev_zz > 0:
-            res["available"] = True
-            for hm in hms:
-                if hm < "10:30" or hm > "14:30":
+        # 严格过滤未闭合 bar（bar_dt > now_dt），严禁 10:05 抢跑消费正在形成的 10:30 bar
+        def _closed_today_map(bars: list[tuple[str, str, float, float]]) -> dict[str, tuple[float, float]]:
+            out_m: dict[str, tuple[float, float]] = {}
+            for d, hm, o, c in bars:
+                if d != today_bj or hm not in VALID_30M_TRIGGER_HMS:
                     continue
+                try:
+                    b_dt = datetime.strptime(f"{d} {hm}", "%Y-%m-%d %H:%M").replace(tzinfo=BJ_TZ)
+                except ValueError:
+                    continue
+                if b_dt <= now_dt:
+                    out_m[hm] = (o, c)
+            return out_m
+
+        m_cyb = _closed_today_map(b_cyb)
+        m_zz = _closed_today_map(b_zz)
+        if b_cyb and b_zz and prev_cyb and prev_zz and prev_cyb > 0 and prev_zz > 0:
+            res["available"] = True
+            for hm in sorted(set(m_cyb) & set(m_zz)):
                 o0, c0 = m_cyb[hm]
                 o1, c1 = m_zz[hm]
                 avg_pct = 0.5 * ((c0 / prev_cyb - 1.0) + (c1 / prev_zz - 1.0)) * 100.0
@@ -254,10 +315,12 @@ def _evaluate_live_30m_confirmation(today_bj: str, cyb_prev_close: Optional[floa
     except Exception:
         pass
 
-    with _M30_LOCK:
-        _M30_CACHE["date"] = today_bj
-        _M30_CACHE["expires_at"] = now_mono + 60.0
-        _M30_CACHE["payload"] = dict(res)
+    if bars_fetcher is None:
+        with _M30_LOCK:
+            _M30_CACHE["date"] = today_bj
+            _M30_CACHE["slot"] = slot
+            _M30_CACHE["expires_at"] = now_mono + 60.0
+            _M30_CACHE["payload"] = dict(res)
     return res
 
 PANIC_ETF_TARGETS = (
@@ -444,20 +507,22 @@ def evaluate_panic_rebound_signal(
 
     chg_list = [v["change_pct"] for v in (cyb, zz1000) if v.get("change_pct") is not None]
     pair_avg_chg = round(sum(chg_list) / len(chg_list), 2) if len(chg_list) == 2 else None
-    reversal_confirmed = pair_avg_chg is not None and pair_avg_chg >= REVERSAL_MIN_AVG_CHG_PCT
 
-    # AR4.7 30m K线实时确认（盘中真实行情拉取腾讯 30m；单测注入 index_chg_fetcher 或盘后则用日线 >= +0.80% 兜底）
+    # AR4.8 严格对齐回测 30m 白盒触发门禁：
+    # 1) 盘中连续竞价（09:30~15:59）拉取真实 30m 已闭合 K 线（仅 10:30~14:30 已闭合双阳且均涨 >= +0.80%）；
+    # 2) 移除旧日线 +0.50% 旁路，严禁 09:35~10:29 未闭合脉冲绕过 30m 门禁；
+    # 3) 仅在 30m 不可用（盘前/盘后/离线单测）时，回退至双指收盘均涨 >= +0.80%。
     m30_info: dict[str, Any] = {"available": False, "triggered_30m": False, "trigger_30m_hm": None, "trigger_30m_avg_pct": None}
     if in_panic_zone:
         if in_live_market and index_chg_fetcher is None:
-            m30_info = _evaluate_live_30m_confirmation(today_bj, None, None)
+            m30_info = _evaluate_live_30m_confirmation(today_bj, None, None, now_bj=now_dt)
         if not m30_info["available"] and pair_avg_chg is not None and pair_avg_chg >= REVERSAL_30M_MIN_AVG_CHG_PCT:
             m30_info["triggered_30m"] = True
             m30_info["trigger_30m_hm"] = "收盘确认"
             m30_info["trigger_30m_avg_pct"] = pair_avg_chg
 
     triggered_30m = bool(in_panic_zone and m30_info.get("triggered_30m"))
-    any_triggered = bool(in_panic_zone and (triggered_30m or reversal_confirmed))
+    any_triggered = triggered_30m
 
     if not in_panic_zone:
         status = "STANDBY_OFF"

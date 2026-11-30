@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as dt_time, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping, Optional, Sequence
 
@@ -523,11 +523,76 @@ def compile_ar3_rebalance_plan(
     panic_exit_map: dict[str, dict[str, Any]] = dict(panic_campaign.get("exit_signals") or {})
     panic_in_cooldown = bool(panic_campaign.get("in_cooldown"))
 
-    # 1. 构建 AR4.7 物理单账户目标权重表（总和硬锁死 <= 100.0%）
+    # 0B. 评估 AR4.8 进攻期个股趋势持仓账本（严格对齐 simulate_ar45_physical：不因掉出买点池而换股，
+    # 仅按日收盘 -10% 硬止损 / -10% 峰值追踪 / 防守切仓 / ERP<5% / 满 60 日退出；balanced 仅停开新仓不强清旧股）
+    offensive_positions: dict[str, Any] = {"active": False, "positions": {}, "hold_codes": [], "exit_signals": {}}
+    if acct["account_id"] == DEFAULT_PRIMARY_ACCOUNT_ID and (
+        panic_campaign_dir is not None or accounts_overview is None
+    ):
+        try:
+            from services.g3.offensive_positions import (
+                evaluate_offensive_positions_state,
+                fetch_offensive_daily_closes,
+                load_offensive_positions,
+            )
+
+            holding_px_map_off = {
+                c6: float((holding_live_quotes.get(c6) or {}).get("price") or h["current_price"] or 0.0)
+                for c6, h in holdings_by_code.items()
+            }
+            macro_dash = radar.get("macro_dashboard") if isinstance(radar.get("macro_dashboard"), Mapping) else {}
+            raw_erp = macro_dash.get("erp_pct")
+            erp_val: Optional[float] = float(raw_erp) if raw_erp is not None else None
+            cand_codes_off = [
+                str(c.get("code") or "").split(".")[0].zfill(6)
+                for c in (stock_radar.get("f2a_candidates") or []) + (stock_radar.get("f3a_candidates") or [])
+                if isinstance(c, Mapping) and c.get("code")
+            ]
+            daily_closes_map = None
+            should_fetch_daily = (accounts_overview is None) if fetch_panic_15m is None else bool(fetch_panic_15m)
+            if should_fetch_daily:
+                off_doc = load_offensive_positions(base_dir=panic_campaign_dir)
+                open_off = {
+                    str(rc).split(".")[0].zfill(6): str(pv.get("entry_date") or today_str)[:10]
+                    for rc, pv in (off_doc.get("positions") or {}).items()
+                    if isinstance(pv, Mapping)
+                    and pv.get("status") == "open"
+                    and str(rc).split(".")[0].zfill(6) in holdings_by_code
+                }
+                if open_off:
+                    min_ed = min(open_off.values())
+                    max_td = today_str if now.time() >= dt_time(15, 5) else (now - timedelta(days=1)).strftime("%Y-%m-%d")
+                    daily_closes_map = fetch_offensive_daily_closes(
+                        list(open_off.keys()),
+                        since_date=min_ed,
+                        max_trade_date=max_td,
+                    )
+            offensive_positions = evaluate_offensive_positions_state(
+                holdings=acct["holdings"],
+                live_prices=holding_px_map_off,
+                regime=regime,
+                erp_pct=erp_val,
+                candidate_pool_codes=cand_codes_off,
+                excluded_codes=list(panic_positions_map.keys()),
+                now_bj=now,
+                account_id=acct["account_id"],
+                base_dir=panic_campaign_dir,
+                persist_updates=bool(persist),
+                daily_closes_by_code=daily_closes_map,
+            )
+        except Exception:
+            pass
+
+    offensive_positions_map: dict[str, dict[str, Any]] = dict(offensive_positions.get("positions") or {})
+    offensive_exit_map: dict[str, dict[str, Any]] = dict(offensive_positions.get("exit_signals") or {})
+
+    # 1. 构建 AR4.8 物理单账户目标权重表（总和硬锁死 <= 100.0%）
     target_map: dict[str, dict[str, Any]] = {}
     stock_used_pct = 0.0
+    off_slots_used = 0
+    off_kept_inds: set[str] = set()
 
-    # 1A. 若存在未结束的 AR4.7 冰点战役（T0~T0+5）且未触发 B 档退出，合规冰点真龙归入策略预期内保留槽位
+    # 1A. 若存在未结束的 AR4.8 冰点战役（T0~T0+5）且未触发 B 档退出，合规冰点真龙归入策略预期内保留槽位
     if panic_campaign.get("active") and not is_offensive and total_assets > 0:
         for c6 in panic_campaign.get("compliant_hold_codes") or []:
             h = holdings_by_code.get(c6)
@@ -548,7 +613,7 @@ def compile_ar3_rebalance_plan(
                 "trail_arm_price": p_info.get("trail_arm_price"),
                 "trail_stop_price": p_info.get("trail_stop_price"),
                 "reason": (
-                    f"AR4.7 冰点真龙 B 档持有（T+{p_info['held_days']}/{p_info['max_hold_days']} · "
+                    f"AR4.8 冰点真龙 B 档持有（T+{p_info['held_days']}/{p_info['max_hold_days']} · "
                     f"硬止损 ¥{p_info['stop_loss_price']} · 追踪激活 ¥{p_info['trail_arm_price']} · 最晚 {p_info['exit_deadline_date']}）"
                 ),
                 "source_label": f"冰点战役 T+{p_info['held_days']}/{p_info['max_hold_days']}",
@@ -558,22 +623,57 @@ def compile_ar3_rebalance_plan(
             }
             stock_used_pct += kept_w
 
+    # 1B. 进攻期趋势持仓保留（含 balanced 平衡期不强清旧股，严防因涨超买点区间掉出 F2A/F3A 榜而被提前洗出）
+    if offensive_positions.get("hold_codes") and total_assets > 0:
+        for c6 in offensive_positions.get("hold_codes") or []:
+            if c6 in target_map:
+                continue
+            h = holdings_by_code.get(c6)
+            o_info = offensive_positions_map.get(c6)
+            if not h or not o_info:
+                continue
+            live_px = float(o_info.get("live_price") or h["current_price"] or 0.0)
+            cur_mv_h = (h["shares"] * live_px) if live_px > 0 else float(h.get("market_value") or 0.0)
+            kept_w = round(cur_mv_h / total_assets * 100.0, 2)
+            target_map[c6] = {
+                "code": c6,
+                "name": h["name"],
+                "asset_kind": "stock",
+                "entry_rule": "offensive_trend_hold",
+                "target_weight_pct": kept_w,
+                "ref_price": live_px,
+                "stop_loss_price": o_info.get("stop_loss_price"),
+                "trail_stop_price": o_info.get("trail_stop_price"),
+                "reason": (
+                    f"AR4.8 进攻趋势死拿（第 {o_info['days_held']}/{o_info['max_hold_days']} 日 · "
+                    f"日收峰值 ¥{o_info['peak_close']} · -10%追踪止盈 ¥{o_info['trail_stop_price']}）"
+                ),
+                "source_label": f"进攻趋势持仓({o_info['days_held']}d)",
+                "notice_date": o_info.get("entry_date"),
+                "net_profit_yoy_pct": None,
+                "qdii_notice": None,
+            }
+            stock_used_pct += kept_w
+            off_slots_used += 1
+
     # 冷却锁 i+6 期内（panic_in_cooldown 且非主升进攻期）严禁新开/补买/换股个股槽位
     allow_stock_new_entries = is_offensive or (is_panic_ab_active and not panic_in_cooldown)
     if allow_stock_new_entries and stock_cap_pct > 0 and stock_radar.get("available"):
-        # 防频繁换手：若现有持仓已在 F2A/F3A 候选池内且未触发硬止损，优先保留槽位
+        # 防频繁换手：若现有持仓已在 F2A/F3A 候选池内且未触发硬止损/追踪退出，优先保留槽位
         hard_stop_thr = -6.0 if is_panic_ab_active else -10.0
         stop_mult = 0.94 if is_panic_ab_active else 0.90
         f2a_pool = {c["code"]: c for c in (stock_radar.get("f2a_candidates") or [])}
         f3a_pool = {c["code"]: c for c in (stock_radar.get("f3a_candidates") or [])}
         all_pool = {**f3a_pool, **f2a_pool}
-        kept_inds: set[str] = set()
-        slots_taken = 0
+        kept_inds: set[str] = set(off_kept_inds)
+        slots_taken = off_slots_used
 
-        kept_codes: set[str] = set()
+        kept_codes: set[str] = set(c for c in target_map.keys() if target_map[c].get("asset_kind") == "stock")
         kept_spent_yuan = 0.0
         for h in acct["holdings"]:
             if h["is_etf"]:
+                continue
+            if h["code"] in target_map or h["code"] in offensive_exit_map:
                 continue
             cand = all_pool.get(h["code"])
             if cand and (h["profit_pct"] is None or h["profit_pct"] > hard_stop_thr) and slots_taken < max_slots:
@@ -942,11 +1042,14 @@ def compile_ar3_rebalance_plan(
 
         limit_px = _round_px(px * 0.998, h["is_etf"])  # 卖单让价 0.2% 保障成交
         p_exit = panic_exit_map.get(c6)
+        o_exit = offensive_exit_map.get(c6)
         why_parts: list[str] = []
         if p_exit is not None:
             why_parts.append(str(p_exit.get("exit_reason") or "触及冰点 B 档退出条件"))
+        elif o_exit is not None:
+            why_parts.append(str(o_exit.get("exit_reason") or "触及进攻腿日收盘退出条件"))
         elif tgt is None:
-            why_parts.append("非 AR4.7 当前目标标的")
+            why_parts.append("非 AR4.8 当前目标标的")
         else:
             why_parts.append(f"超配（现 {round(cur_mv / total_assets * 100, 1)}% > 目标 {tgt['target_weight_pct']}%）")
         if h["profit_pct"] is not None and h["profit_pct"] <= -10.0:
@@ -970,8 +1073,10 @@ def compile_ar3_rebalance_plan(
             "profit_pct": h["profit_pct"],
             "reason": "；".join(why_parts),
             "blocked_t1": False,
-            "panic_action": p_exit.get("action") if p_exit else None,
-            "bypass_panic_floor_guard": bool(p_exit.get("bypass_floor_guard")) if p_exit else False,
+            "panic_action": p_exit.get("action") if p_exit else (o_exit.get("action") if o_exit else None),
+            "bypass_panic_floor_guard": bool(
+                (p_exit and p_exit.get("bypass_floor_guard")) or (o_exit and o_exit.get("bypass_floor_guard"))
+            ),
             "suborders": _split_l2_suborders(
                 code=c6, name=h["name"], side="SELL", price=limit_px, total_shares=sug_sh
             ),
@@ -1318,11 +1423,20 @@ def compile_ar3_rebalance_plan(
             else None
         )
 
-        trail_armed = bool(p_pos.get("trail_armed")) if p_pos else False
-        trail_peak_px = round(float(p_pos["peak_price"]), 3) if (p_pos and p_pos.get("peak_price")) else None
-        trail_peak_gain_pct = round(float(p_pos["peak_gain_pct"]), 2) if (p_pos and p_pos.get("peak_gain_pct") is not None) else None
+        o_pos = offensive_positions_map.get(c6)
+        trail_armed = bool(p_pos.get("trail_armed")) if p_pos else bool(o_pos is not None)
+        trail_peak_px = (
+            round(float(p_pos["peak_price"]), 3)
+            if (p_pos and p_pos.get("peak_price"))
+            else (round(float(o_pos["peak_close"]), 3) if (o_pos and o_pos.get("peak_close")) else None)
+        )
+        trail_peak_gain_pct = (
+            round(float(p_pos["peak_gain_pct"]), 2)
+            if (p_pos and p_pos.get("peak_gain_pct") is not None)
+            else (round(float(o_pos["peak_gain_pct"]), 2) if (o_pos and o_pos.get("peak_gain_pct") is not None) else None)
+        )
         trail_arm_px = p_pos.get("trail_arm_price") if p_pos else None
-        trail_stop_px = p_pos.get("trail_stop_price") if p_pos else None
+        trail_stop_px = p_pos.get("trail_stop_price") if p_pos else (o_pos.get("trail_stop_price") if o_pos else None)
         trail_stop_dist_pct = (
             round((float(trail_stop_px) / px - 1.0) * 100.0, 2)
             if (trail_stop_px and float(trail_stop_px) > 0 and px > 0)
@@ -1351,9 +1465,13 @@ def compile_ar3_rebalance_plan(
             exit_deadline = etf_lock_next_date
             exit_rule_summary = "5日轮动重评 · 跌破 MA20 或动量掉出前2时轮换；大盘转进攻切回个股"
         elif tgt is not None:
-            strategy_role = "AR4.8 CleanDual 进攻持仓"
+            strategy_role = (
+                f"AR4.8 CleanDual 进攻趋势持仓({o_pos['days_held']}d)"
+                if o_pos is not None
+                else "AR4.8 CleanDual 进攻持仓"
+            )
             exit_deadline = None
-            exit_rule_summary = "硬止损 -10% · 浮盈触发追踪止盈 · 大盘转防守或掉出 Top4 轮出"
+            exit_rule_summary = "日收盘硬止损 -10% · 自峰值回撤 -10% 追踪止盈 · balanced不强清 · 防守/ERP<5%/满60日清仓"
         else:
             strategy_role = "非策略目标 · 待清退"
             exit_deadline = None
@@ -1534,6 +1652,7 @@ def compile_ar3_rebalance_plan(
         "is_offensive": is_offensive,
         "panic_triggered": bool(etf_radar.get("panic_triggered")),
         "panic_campaign": panic_campaign,
+        "offensive_positions": offensive_positions,
         "smooth_step": smooth_step,
         "config": cfg,
         "account": {k: v for k, v in acct.items() if k != "fills"},
