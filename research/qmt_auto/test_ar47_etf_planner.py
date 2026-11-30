@@ -415,7 +415,7 @@ def test_phase2_bridge_state_order_reconcile_and_http_roundtrip(tmp_path) -> Non
     th.start()
     try:
         base = f"http://127.0.0.1:{port}"
-        with urllib.request.urlopen(base + "/qmt/state", timeout=3.0) as resp:
+        with urllib.request.urlopen(base + "/qmt/state?account_id=YOUR_QMT_ACCOUNT_ID", timeout=3.0) as resp:
             st = json.loads(resp.read().decode("utf-8"))
         assert st["ok"] is True and st["account_id"] == "TEST_ACCT_8791"
         assert st["runtime_config"]["exclude_588_etf"] is True

@@ -1071,12 +1071,14 @@ def _send_fault_alert(cooldown_key, title, body):
 def _sync_bridge_state_from_host():
     global ACCOUNT_ID
     try:
-        url = BRIDGE_STUB_URL + "/qmt/state?account_id=" + str(ACCOUNT_ID)
+        q_acct = "" if (not ACCOUNT_ID or ACCOUNT_ID == "YOUR_QMT_ACCOUNT_ID") else str(ACCOUNT_ID)
+        url = BRIDGE_STUB_URL + "/qmt/state" + (("?account_id=" + q_acct) if q_acct else "")
         code, doc = _http_get_direct(url, timeout_sec=3.0)
         if code == 200 and isinstance(doc, dict) and doc.get("ok"):
             rc = doc.get("runtime_config") or {}
-            if (not ACCOUNT_ID or ACCOUNT_ID == "YOUR_QMT_ACCOUNT_ID") and rc.get("account_id"):
-                ACCOUNT_ID = str(rc["account_id"]).strip()
+            resolved = str(rc.get("account_id") or doc.get("account_id") or "").strip()
+            if (not ACCOUNT_ID or ACCOUNT_ID == "YOUR_QMT_ACCOUNT_ID") and resolved and resolved != "YOUR_QMT_ACCOUNT_ID":
+                ACCOUNT_ID = resolved
             if "exclude_588_etf" in rc:
                 CFG.exclude_588_etf = bool(rc["exclude_588_etf"])
             if rc.get("panic_mirror_mode"):
@@ -1285,10 +1287,10 @@ def run_executor_tick(ContextInfo, trigger_source="timer"):
         _RUNTIME["last_signal_epoch"] = now_ep
         signal = None
         try:
-            _, r_doc = _http_get_direct(AISTOCK_BASE_URL + "/api/g3/mining/ar3/radar", timeout_sec=5.0)
+            _, r_doc = _http_get_direct(AISTOCK_BASE_URL + "/api/g3/mining/ar3/radar", timeout_sec=12.0)
             p_doc = None
             try:
-                _, p_doc = _http_get_direct(AISTOCK_BASE_URL + "/api/g3/mining/ar3/rebalance-plan?account_id=acct2&smooth_step=false&persist=false", timeout_sec=5.0)
+                _, p_doc = _http_get_direct(AISTOCK_BASE_URL + "/api/g3/mining/ar3/rebalance-plan?account_id=acct2&smooth_step=false&persist=false", timeout_sec=12.0)
             except Exception:
                 p_doc = None
             signal = _extract_signal(r_doc, p_doc)

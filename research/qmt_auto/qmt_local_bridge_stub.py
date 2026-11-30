@@ -224,7 +224,10 @@ class QmtBridgeStateService(object):
         with self._lock:
             acct_doc = _read_json_optional(self.base_dir / "account_local.json") or {}
             cfg_doc = _read_json_optional(self.base_dir / "qmt_runtime_config.json") or {}
-            resolved_acct = str(account_id or cfg_doc.get("account_id") or acct_doc.get("account_id") or "").strip()
+            req_acct = str(account_id or "").strip()
+            if req_acct == "YOUR_QMT_ACCOUNT_ID":
+                req_acct = ""
+            resolved_acct = str(req_acct or cfg_doc.get("account_id") or acct_doc.get("account_id") or "").strip()
             acct_key = _safe_acct_key(resolved_acct)
             lock_state = _read_json_optional(self.base_dir / f"etf_rebal_lock_{acct_key}.json") or {}
             oms_state = _read_json_optional(self.base_dir / f"oms_state_{acct_key}.json") or {}
