@@ -73,6 +73,67 @@ def write_heartbeat(
     )
 
 
+def _export_autosync_fills_file(
+    *,
+    root_dir: Path,
+    for_date: date,
+    account: str,
+    rows: list[Any],
+) -> Path:
+    """幂等写出兼容 broker_state_autosync 的 fills/YYYYMMDD_{acct}.json（无成交写空列表）。"""
+    fills_dir = root_dir / "fills"
+    fills_dir.mkdir(parents=True, exist_ok=True)
+    d_iso = for_date.strftime("%Y-%m-%d")
+    d_ymd = for_date.strftime("%Y%m%d")
+    normalized_fills: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        code = str(row.get("code") or "").split(".")[0].strip()
+        raw_side = str(row.get("side") or "").strip().upper()
+        if raw_side in ("买入", "买", "B"):
+            side = "BUY"
+        elif raw_side in ("卖出", "卖", "S"):
+            side = "SELL"
+        else:
+            side = raw_side
+        shares = int(float(row.get("shares") or row.get("qty") or row.get("quantity") or 0))
+        price = float(row.get("price") or row.get("px") or 0.0)
+        if not code or side not in ("BUY", "SELL") or shares <= 0 or price <= 0:
+            continue
+        trade_time = str(row.get("trade_time") or "").strip()
+        if not trade_time:
+            raw_d = str(row.get("date") or d_iso).strip()
+            if len(raw_d) == 8 and raw_d.isdigit():
+                raw_d = f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}"
+            raw_t = str(row.get("time") or "09:30:00").strip()
+            trade_time = f"{raw_d} {raw_t}"
+        amt = float(row.get("amount") or round(shares * price, 2))
+        normalized_fills.append({
+            "trade_time": trade_time,
+            "code": code,
+            "side": side,
+            "shares": shares,
+            "price": price,
+            "amount": amt,
+            "name": str(row.get("name") or ""),
+            "source": "ths_desktop_bridge",
+        })
+    out_path = fills_dir / f"{d_ymd}_{account}.json"
+    _atomic_write_json(
+        out_path,
+        {
+            "schema": "broker_fills_sync/1",
+            "account": account,
+            "date": d_iso,
+            "status": "ok",
+            "source": "ths_desktop_bridge",
+            "fills": normalized_fills,
+        },
+    )
+    return out_path
+
+
 def _sync_fills_to_l2_closure(
     multi_report: dict[str, Any],
     *,
@@ -95,6 +156,12 @@ def _sync_fills_to_l2_closure(
         today_rows = list((today_obj or {}).get("rows") or []) if isinstance(today_obj, dict) else []
         # 优先使用完整「当日成交」原表（保留全部同秒同价拆单），无当日成交表时回退 fills.rows
         combined_rows = today_rows if today_rows else rows
+        _export_autosync_fills_file(
+            root_dir=root_dir,
+            for_date=for_date,
+            account=acct,
+            rows=combined_rows,
+        )
         if not combined_rows:
             summary[acct] = {"status": "no_fills"}
             continue

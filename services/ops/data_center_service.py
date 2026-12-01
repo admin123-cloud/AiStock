@@ -437,6 +437,7 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
     today_str = now_bj.strftime("%Y-%m-%d")
     after_postclose = (now_bj.hour, now_bj.minute) >= (17, 30)
     after_g3_feed = (now_bj.hour, now_bj.minute) >= (18, 0)
+    after_southbound_feed = (now_bj.hour, now_bj.minute) >= (21, 35)
 
     # 1. 取最近 days 个交易日（含今天）
     cal_rows = _query(
@@ -768,12 +769,12 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
             "group": "g3_strategy",
             "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.8）",
             "label": "港股通南向资金净买",
-            "note": "stock.ar4_southbound_daily（20日南向净买港科滤网开关）每日 1 条",
+            "note": "stock.ar4_southbound_daily（20日南向净买港科滤网开关，工作日 21:30 晚间同步补齐）每日 1 条",
             "cells": _build_cells(
                 sb_map,
                 lambda _: 1,
                 ok_threshold=1.0,
-                pending_today_until_ready=after_g3_feed,
+                pending_today_until_ready=after_southbound_feed,
             ),
         },
         {

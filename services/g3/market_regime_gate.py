@@ -753,10 +753,22 @@ def evaluate_market_regime_gate(
         ar1_sm = evaluate_ar1_five_state_regime(ref_date_str)
         if ar1_sm.get("available"):
             regime = str(ar1_sm["regime"])
-            if breadth_src.get("above_ma20_pct") is None and ar1_sm.get("above_ma20_pct") is not None:
-                breadth_src["above_ma20_pct"] = ar1_sm["above_ma20_pct"]
-                breadth_src["date"] = ar1_sm.get("trade_date")
+            ar1_dt = str(ar1_sm.get("trade_date") or "").strip()
+            b_dt = str(breadth_src.get("date") or "").strip()
+            should_refresh_breadth = ar1_sm.get("above_ma20_pct") is not None and (
+                breadth_src.get("above_ma20_pct") is None
+                or (ar1_dt and (not b_dt or ar1_dt > b_dt))
+            )
+            if should_refresh_breadth:
+                ma20_new = float(ar1_sm["above_ma20_pct"])
+                breadth_src["above_ma20_pct"] = ma20_new
+                if ar1_dt:
+                    breadth_src["date"] = ar1_dt
                 breadth_src["status"] = "fresh"
+                breadth_src["lag_days"] = 0
+                breadth_src["level"] = (
+                    "weak" if ma20_new < 25.0 else ("strong" if ma20_new >= 55.0 else "neutral")
+                )
             reasons.insert(
                 0,
                 f"AR1 五态状态机({ar1_sm['trade_date']})确认 `{ar1_sm['phase_5']}`"
@@ -825,25 +837,25 @@ def evaluate_market_regime_gate(
             rebalance_status = "overweight"
             rebalance_advice = (
                 f"当前实际水位 {actual_ratio * 100:.1f}% 高于 A 股风险警戒线 {target_cap * 100:.0f}%（超配 {gap_ratio * 100:.1f}%）："
-                f"按 AR4.7 平稳调仓纪律，次日开盘/盘中分步清退非目标个股 ≤{step_pct:.1f}%，回款无缝切入 Top2 逆波 ETF"
+                f"按 AR4.8 平稳调仓纪律，次日开盘/盘中分步清退非目标个股 ≤{step_pct:.1f}%，回款无缝切入 Top2 逆波 ETF"
             )
         elif gap_ratio < -AR1_DEADBAND_RATIO and allow_new_mainwave:
             step_pct = min(round(abs(gap_ratio) * 100, 1), round(AR1_MAX_STEP_RATIO * 100, 1))
             rebalance_status = "underweight"
             rebalance_advice = (
                 f"当前实际水位 {actual_ratio * 100:.1f}% 低于目标水位 {target_cap * 100:.0f}%："
-                f"按 AR4.7 纪律，次日开盘/盘中按顶部精确买卖单分步加仓 ≤{step_pct:.1f}%（含 Top2 逆波 ETF）"
+                f"按 AR4.8 纪律，次日开盘/盘中按顶部精确买卖单分步加仓 ≤{step_pct:.1f}%（含 Top2 逆波 ETF）"
             )
         else:
             rebalance_status = "aligned"
             rebalance_advice = (
                 f"当前实际水位 {actual_ratio * 100:.1f}% 符合 A 股风险警戒要求（≤{target_cap * 100:.0f}%），"
-                "按顶部 AR4.7 最终执行单维持目标配比与止损纪律"
+                "按顶部 AR4.8 最终执行单维持目标配比与止损纪律"
             )
 
     return {
         "schema": "g3_market_regime_gate/1",
-        "decision_framework": "AR4.7",
+        "decision_framework": "AR4.8",
         "as_of": datetime.now(BJ_TZ).isoformat(timespec="seconds"),
         "ref_date": ref_date_str,
         "regime": regime,

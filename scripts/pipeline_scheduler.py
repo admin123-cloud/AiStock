@@ -2893,6 +2893,18 @@ def serve(
         replace_existing=True,
     )
     logger.info("调度注册：acct2_dryrun (premarket=09:15 / am=09:35~11:30每10m / pm=13:05~15:00每10m / eod=15:10)")
+
+    scheduler.add_job(
+        _run_daily_self_reflection_job,
+        trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour=19, minute=0, timezone=BEIJING_TZ),
+        id="daily_self_reflection",
+        name="AR4.8 交易日 19:00 每天自省 AI Bus 闭环",
+        max_instances=1,
+        coalesce=True,
+        replace_existing=True,
+    )
+    logger.info("调度注册：daily_self_reflection@19:00 (day_of_week=%s Asia/Shanghai)", CRON_DAY_OF_WEEK)
+
     try:
         scheduler.start()  # BlockingScheduler：阻塞直至 shutdown
     except (KeyboardInterrupt, SystemExit):
@@ -2901,6 +2913,28 @@ def serve(
 
 
 # ── R57 盘中 5min K 线落盘（2026-11-12） ─────────────────────────
+
+
+def _run_daily_self_reflection_job(
+    *,
+    now_bj: Optional[datetime] = None,
+    trading_day_checker: Optional[Callable[[date], bool]] = None,
+    reflection_runner: Optional[Callable[..., dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """交易日 19:00 执行每天自省 AI Bus 投递（非交易日静默跳过）。"""
+    cur = now_bj or cn_now()
+    checker = trading_day_checker or _default_is_trading_day
+    try:
+        if not checker(cur.date()):
+            return {"ok": True, "skipped": True, "reason": "non_trading_day"}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[daily_self_reflection] 交易日判断失败（fail-closed跳过）: %s", exc)
+        return {"ok": False, "skipped": True, "reason": f"trading_day_check_failed:{exc}"}
+    if reflection_runner is None:
+        from services.g3.daily_self_reflection import submit_daily_self_reflection
+
+        return submit_daily_self_reflection(today_bj=cur)
+    return reflection_runner(today_bj=cur)
 
 INTRADAY_KLINE_UPSERT_JOB_ID = "intraday_kline_upsert"
 INTRADAY_KLINE_UPSERT_CRON_HOURS = "9-14"

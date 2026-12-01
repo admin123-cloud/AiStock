@@ -688,7 +688,7 @@ def compile_ar3_rebalance_plan(
                     "ref_price": float(cand["close"]),
                     "stop_loss_price": round(float(cand["close"]) * stop_mult, 2),
                     "reason": (
-                        f"AR4.7 冰点真龙持仓保留（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
+                        f"AR4.8 冰点真龙持仓保留（逐票-6%止损/+5%后-3.5%追踪/≤5日）"
                         if is_panic_ab_active
                         else f"已在持仓且仍在 {cand['source_label']} 池内（防换手保留槽位）"
                     ),
@@ -761,7 +761,7 @@ def compile_ar3_rebalance_plan(
                     "ref_price": cl_c,
                     "stop_loss_price": round(cl_c * stop_mult, 2),
                     "reason": (
-                        f"AR4.7 冰点 30m 真龙第 {slots_taken + 1} 槽（pooled_flex 1.25x弹性 · 约{row['suggested_shares']}股 · "
+                        f"AR4.8 冰点 30m 真龙第 {slots_taken + 1} 槽（pooled_flex 1.25x弹性 · 约{row['suggested_shares']}股 · "
                         f"逐票-6%止损/+5%后-3.5%追踪/≤5日 · 净利+{cand.get('net_profit_yoy_pct')}%）"
                     ),
                     "source_label": cand["source_label"],
@@ -799,7 +799,7 @@ def compile_ar3_rebalance_plan(
                     "ref_price": cl_c,
                     "stop_loss_price": round(cl_c * stop_mult, 2) if is_panic_ab_active else float(cand["stop_loss_price"]),
                     "reason": (
-                        f"AR4.7 冰点 30m 真龙第 {slots_taken + 1} 槽（10万可执行 · 逐票-6%止损/+5%后-3.5%追踪/≤5日 · 净利+{cand.get('net_profit_yoy_pct')}%）"
+                        f"AR4.8 冰点 30m 真龙第 {slots_taken + 1} 槽（10万可执行 · 逐票-6%止损/+5%后-3.5%追踪/≤5日 · 净利+{cand.get('net_profit_yoy_pct')}%）"
                         if is_panic_ab_active
                         else f"{cand['source_label']} 优先第 {slots_taken + 1} 槽（公告 {cand.get('notice_date')} · 净利+{cand.get('net_profit_yoy_pct')}%）"
                     ),
@@ -1020,6 +1020,13 @@ def compile_ar3_rebalance_plan(
     )
     rem_smooth_yuan = smooth_budget_yuan
 
+    is_small_or_etf_mirror = total_assets > 0 and (total_assets <= 50000.0 or is_etf_only_mirror)
+    min_rebal_gap_yuan = (
+        min(MIN_REBALANCE_GAP_YUAN, max(500.0, total_assets * 0.05))
+        if is_small_or_etf_mirror
+        else MIN_REBALANCE_GAP_YUAN
+    )
+
     for h in sorted(acct["holdings"], key=_sell_prio):
         c6 = h["code"]
         px = _eff_price(c6, h["current_price"])
@@ -1030,7 +1037,7 @@ def compile_ar3_rebalance_plan(
         tgt_yuan = total_assets * (float(tgt["target_weight_pct"]) / 100.0) if (tgt and total_assets > 0) else 0.0
         excess_yuan = cur_mv - tgt_yuan
 
-        if excess_yuan <= MIN_REBALANCE_GAP_YUAN:
+        if excess_yuan <= min_rebal_gap_yuan:
             hold_keep_list.append({
                 "code": c6,
                 "name": h["name"],
@@ -1145,13 +1152,15 @@ def compile_ar3_rebalance_plan(
         cur_mv = (holdings_by_code[c6]["shares"] * px) if c6 in holdings_by_code else 0.0
         tgt_yuan = total_assets * (float(tgt["target_weight_pct"]) / 100.0) if total_assets > 0 else 0.0
         gap_yuan = tgt_yuan - cur_mv
-        if gap_yuan >= MIN_REBALANCE_GAP_YUAN:
+        if gap_yuan >= min_rebal_gap_yuan:
             raw_gaps.append((c6, tgt, px, gap_yuan))
 
     # 优先给股票槽位或最大缺口分配资金，若总缺口 > post_sell_pool 则按比例缩放保持严格零杠杆
     total_gap = sum(x[3] for x in raw_gaps)
     scale_imm = min(1.0, immediate_pool / total_gap) if total_gap > 0 else 0.0
     scale_post = min(1.0, post_sell_pool / total_gap) if total_gap > 0 else 0.0
+    rem_imm_pool = immediate_pool
+    rem_post_pool = post_sell_pool
 
     for c6, tgt, px, gap_yuan in sorted(raw_gaps, key=lambda x: (0 if x[1]["asset_kind"] == "stock" else 1, -x[3])):
         is_etf = tgt["asset_kind"] == "etf"
@@ -1165,11 +1174,23 @@ def compile_ar3_rebalance_plan(
             ma10=tgt.get("ma10"),
             live_price=px,
         )
-        imm_sh = _floor_lot((gap_yuan * scale_imm) / limit_px, code6=None if is_etf else c6)
-        post_sh = _floor_lot((gap_yuan * scale_post) / limit_px, code6=None if is_etf else c6)
+        code_arg = None if is_etf else c6
+        imm_sh = _floor_lot((gap_yuan * scale_imm) / limit_px, code6=code_arg)
+        post_sh = _floor_lot((gap_yuan * scale_post) / limit_px, code6=code_arg)
+        lot_cost_100 = 100.0 * limit_px
+        if is_etf and imm_sh == 0 and gap_yuan >= 0.5 * lot_cost_100 and lot_cost_100 <= rem_imm_pool:
+            imm_sh = 100
+        if is_etf and post_sh == 0 and gap_yuan >= 0.5 * lot_cost_100 and lot_cost_100 <= rem_post_pool:
+            post_sh = 100
+        imm_sh = min(imm_sh, _floor_lot(rem_imm_pool / limit_px, code6=code_arg))
+        post_sh = min(post_sh, _floor_lot(rem_post_pool / limit_px, code6=code_arg))
         min_sh = 200 if (not is_etf and c6.startswith("688")) else 100
         if post_sh < min_sh and imm_sh < min_sh:
             continue
+        if imm_sh >= min_sh:
+            rem_imm_pool = max(0.0, rem_imm_pool - imm_sh * limit_px)
+        if post_sh >= min_sh:
+            rem_post_pool = max(0.0, rem_post_pool - post_sh * limit_px)
         buy_orders.append({
             "code": c6,
             "name": tgt["name"],
@@ -1366,7 +1387,7 @@ def compile_ar3_rebalance_plan(
                 else:
                     ai_label = "⚡ 10m 触发 · 清退卖出" if live_sell else "预期外 · 建议清退"
                 ai_tone = "red"
-                ai_detail = str(so.get("reason") or "非 AR4.7 当前目标标的")
+                ai_detail = str(so.get("reason") or "非 AR4.8 当前目标标的")
             else:
                 ai_label = "零头仓 · 观察"
                 ai_tone = "zinc"
@@ -1634,9 +1655,19 @@ def compile_ar3_rebalance_plan(
                 ai_tone = "emerald"
             ai_detail = str(tgt.get("reason") or "AR4.8 目标配置建仓")
         else:
-            ai_label = "待卖出回款后买入"
-            ai_tone = "zinc"
-            ai_detail = f"目标 {tgt['target_weight_pct']}%，当前现金不足 1 手，卖后预计可买 {post_sh} 股"
+            tgt_yuan_i = total_assets * (float(tgt["target_weight_pct"]) / 100.0) if total_assets > 0 else 0.0
+            if bo is None and tgt_yuan_i < min_rebal_gap_yuan:
+                ai_label = "低于最小调仓门槛"
+                ai_tone = "zinc"
+                ai_detail = f"目标 {tgt['target_weight_pct']}%（约 ¥{tgt_yuan_i:,.0f}）低于最小调仓门槛 ¥{min_rebal_gap_yuan:,.0f}，暂不折腾换手"
+            elif post_sh < 100:
+                ai_label = "资金不足 1 手"
+                ai_tone = "zinc"
+                ai_detail = f"目标 {tgt['target_weight_pct']}%，可用/卖后资金不足 1 手（约需 ¥{100 * lim_px:,.0f}）"
+            else:
+                ai_label = "待卖出回款后买入"
+                ai_tone = "zinc"
+                ai_detail = f"目标 {tgt['target_weight_pct']}%，当前现金不足 1 手，卖后预计可买 {post_sh} 股"
 
         decision_pending_buys.append({
             "code": c6,
@@ -1945,6 +1976,17 @@ def reconcile_ar3_shadow_ledger(
             "items": items_out,
         })
 
+    matched_count = sum(
+        1
+        for rec in daily_records
+        for item in rec.get("items") or []
+        if int(item.get("actual_shares") or 0) > 0
+    )
+    avg_abs_slippage_pct = (
+        round(sum(abs(x) for x in slippages_bps) / len(slippages_bps) / 100.0, 4)
+        if slippages_bps
+        else None
+    )
     return {
         "schema": "ar3_shadow_reconcile/1",
         "account_id": acct["account_id"],
@@ -1954,6 +1996,12 @@ def reconcile_ar3_shadow_ledger(
         "total_executed_orders": tot_executed,
         "overall_completion_pct": round(tot_executed / tot_planned * 100.0, 1) if tot_planned > 0 else None,
         "avg_slippage_bps": round(sum(slippages_bps) / len(slippages_bps), 1) if slippages_bps else None,
+        "summary": {
+            "matched_count": matched_count,
+            "avg_abs_slippage_pct": avg_abs_slippage_pct,
+            "total_planned_orders": tot_planned,
+            "total_executed_orders": tot_executed,
+        },
         "daily_records": daily_records,
     }
 

@@ -817,9 +817,14 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         from services.mining.ar3_rebalance_compiler import reconcile_ar3_shadow_ledger
 
         rec = reconcile_ar3_shadow_ledger(days=60)
-        summary_r = rec.get("summary") or {}
-        matched_n = int(summary_r.get("matched_count") or 0)
+        summary_r = rec.get("summary") if isinstance(rec.get("summary"), Mapping) else {}
+        matched_raw = summary_r.get("matched_count")
+        if matched_raw is None:
+            matched_raw = rec.get("total_executed_orders")
+        matched_n = int(matched_raw or 0)
         avg_slip = summary_r.get("avg_abs_slippage_pct")
+        if avg_slip is None and rec.get("avg_slippage_bps") is not None:
+            avg_slip = abs(float(rec["avg_slippage_bps"])) / 100.0
         if matched_n >= 1 and avg_slip is not None:
             sl_val = round(abs(float(avg_slip)), 3)
             sl_light = "green" if sl_val <= 0.25 else ("yellow" if sl_val <= 0.45 else "red")

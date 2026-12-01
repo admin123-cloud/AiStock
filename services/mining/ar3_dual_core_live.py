@@ -253,6 +253,7 @@ def _build_etf_radar(
     panic_signal: Optional[Mapping[str, Any]] = None,
     sb_net_20d_yi: float = 0.0,
     etf_vol_target_pct: float = DEFAULT_ETF_VOL_TARGET_PCT,
+    breadth_pct: Optional[float] = None,
 ) -> dict[str, Any]:
     """从 stock.etf_kline_daily 计算 15 只跨资产 ETF 最新动量与 AR4.8（AllVol_18%）今日目标配置。"""
     since_90 = (datetime.now(BJ_TZ) - timedelta(days=100)).strftime("%Y-%m-%d")
@@ -607,6 +608,7 @@ def _build_etf_radar(
         "fallback_mode": fallback_mode,
         "cash_defense_pct": round(float(cash_defense_pct), 1),
         "headline": decision_headline,
+        "breadth_pct": breadth_pct,
         "targets": targets,
         "universe": universe_sorted,
     }
@@ -1219,7 +1221,7 @@ def _scan_f2a_f3a_and_money_effect(
             suggested_mode = "ab_blend"
             me_headline = (
                 f"近20日两条线5日均收益均偏弱（F2A {r_f2a:+.2f}% vs F3A {r_f3a:+.2f}%），"
-                "赚钱效应退潮阶段切勿重仓追高，优先执行 AR4.6 跨资产 ETF 防守。"
+                "赚钱效应退潮阶段切勿重仓追高，优先执行 AR4.8 跨资产 ETF 防守。"
             )
         elif diff >= 1.5:
             suggested_mode = "f2a_trend"
@@ -1237,7 +1239,7 @@ def _scan_f2a_f3a_and_money_effect(
             suggested_mode = "ab_blend"
             me_headline = (
                 f"近20日两条线赚钱效应接近（F2A {r_f2a:+.2f}% vs F3A {r_f3a:+.2f}%），"
-                "推荐保持默认「AB 混合（AR4.6 冠军主力）」交替填槽。"
+                "推荐保持默认「AB 混合（AR4.8 冠军主力）」交替填槽。"
             )
         if active_stock_mode == "auto_lag_me20":
             if me_f2a["samples"] >= 3 and me_f3a["samples"] >= 3:
@@ -1251,7 +1253,7 @@ def _scan_f2a_f3a_and_money_effect(
                 effective_stock_mode = "ab_blend"
     else:
         suggested_mode = "ab_blend"
-        me_headline = "近期有效样本较少，默认保持「AB 混合（AR4.6 冠军主力）」。"
+        me_headline = "近期有效样本较少，默认保持「AB 混合（AR4.8 冠军主力）」。"
         if active_stock_mode == "auto_lag_me20":
             effective_stock_mode = "ab_blend"
 
@@ -1479,6 +1481,7 @@ def _compute_radar_payload(
     pwb_enabled: bool,
     etf_vt_pct: float,
     force_refresh: bool,
+    breadth_pct: Optional[float] = None,
 ) -> dict[str, Any]:
     """构建 AR4.8 双核雷达负载（由冷路径与 SWR 后台刷新共享）。"""
     from services.mining.ar4_macro_service import get_ar4_macro_snapshot
@@ -1503,6 +1506,7 @@ def _compute_radar_payload(
         panic_signal=panic_signal,
         sb_net_20d_yi=sb_net_20d_yi,
         etf_vol_target_pct=etf_vt_pct,
+        breadth_pct=breadth_pct,
     )
     stock_radar = _scan_f2a_f3a_and_money_effect(
         active_stock_mode="ab_blend" if is_panic_ab_active else cfg["active_stock_mode"],
@@ -1578,7 +1582,15 @@ def build_ar3_dual_core_radar(
     cd_alpha = float(cfg.get("cleandual_alpha", 0.60))
     pwb_enabled = bool(cfg.get("enable_panic_whitebox", True))
     etf_vt_pct = float(DEFAULT_ETF_VOL_TARGET_PCT if cfg.get("etf_vol_target_pct") is None else cfg.get("etf_vol_target_pct"))
-    cache_key = f"{regime}|{panic_flag}|{cfg['active_stock_mode']}|{cfg['etf_core_mode']}|{cfg['stock_budget_cap_pct']}|{dyn_enabled}|{cfg['max_slots']}|{cd_enabled}|{cd_alpha:.2f}|{pwb_enabled}|{etf_vt_pct:.1f}"
+    breadth_pct_raw = (
+        ((market_gate or {}).get("sources") or {}).get("breadth", {}).get("above_ma20_pct")
+        if isinstance(market_gate, Mapping)
+        else None
+    )
+    if breadth_pct_raw is None and isinstance(market_gate, Mapping):
+        breadth_pct_raw = market_gate.get("breadth_pct")
+    breadth_pct = float(breadth_pct_raw) if breadth_pct_raw is not None else None
+    cache_key = f"{regime}|{panic_flag}|{cfg['active_stock_mode']}|{cfg['etf_core_mode']}|{cfg['stock_budget_cap_pct']}|{dyn_enabled}|{cfg['max_slots']}|{cd_enabled}|{cd_alpha:.2f}|{pwb_enabled}|{etf_vt_pct:.1f}|{breadth_pct}"
     today_bj = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
 
     now_mono = time.monotonic()
@@ -1616,6 +1628,7 @@ def build_ar3_dual_core_radar(
                             pwb_enabled=pwb_enabled,
                             etf_vt_pct=etf_vt_pct,
                             force_refresh=True,
+                            breadth_pct=breadth_pct,
                         )
                         with _RADAR_LOCK:
                             if int(_RADAR_CACHE.get("epoch", 0)) == bg_epoch:
@@ -1662,6 +1675,7 @@ def build_ar3_dual_core_radar(
             pwb_enabled=pwb_enabled,
             etf_vt_pct=etf_vt_pct,
             force_refresh=force_refresh,
+            breadth_pct=breadth_pct,
         )
         if int(_RADAR_CACHE.get("epoch", 0)) == req_epoch:
             t_now = time.monotonic()
