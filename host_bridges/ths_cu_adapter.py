@@ -235,13 +235,30 @@ def ocr_image_cached(
     image_input: Any,
     *,
     region: Optional[list[int]] = None,
-    scale: float = 2.0,
+    scale: Optional[float] = None,
 ) -> dict[str, Any]:
-    """使用 win_cu_bridge 单例 LocalOcrEngine 识别文本项，复用 ONNX 会话消除冷重载耗时。"""
+    """使用 win_cu_bridge 单例 LocalOcrEngine 识别文本项，复用 ONNX 会话消除冷重载耗时。
+    大图(>=900px)默认 scale=1.0 以避免无谓 4x 放大导致单帧 19s 延迟；小裁剪区保留 scale=2.0。"""
     engine = get_ocr_engine()
     if engine is None:
         return {"items": [], "rows": [], "reader": None, "errors": ["win_cu_bridge_ocr_unavailable"]}
-    res = engine.recognize(image_input, region=region, scale=scale)
+    eff_scale = float(scale) if scale is not None else 1.0
+    if scale is None:
+        try:
+            from PIL import Image
+
+            if region is not None and len(region) == 4:
+                rw = max(0, int(region[2]) - int(region[0]))
+                rh = max(0, int(region[3]) - int(region[1]))
+                eff_scale = 2.0 if max(rw, rh) < 900 else 1.0
+            elif isinstance(image_input, (str, Path)) and Path(image_input).is_file():
+                with Image.open(image_input) as im:
+                    eff_scale = 2.0 if max(im.size) < 900 else 1.0
+            elif hasattr(image_input, "size"):
+                eff_scale = 2.0 if max(image_input.size) < 900 else 1.0
+        except Exception:  # noqa: BLE001
+            eff_scale = 1.0
+    res = engine.recognize(image_input, region=region, scale=eff_scale)
     items: list[dict[str, Any]] = []
     for raw in res.get("items") or []:
         if not isinstance(raw, dict):
@@ -281,13 +298,14 @@ def scan_uia_tree(
     uia = get_uia_backend()
     if uia is None:
         return []
-    nodes = uia.scan_tree(
+    raw = uia.scan_tree(
         int(hwnd),
         max_depth=max_depth,
         max_nodes=max_nodes,
         visible_only=visible_only,
         timeout_sec=timeout_sec,
     )
+    nodes = raw[0] if isinstance(raw, tuple) and len(raw) >= 1 else raw
     return [n.to_dict() if hasattr(n, "to_dict") else dict(n) for n in (nodes or [])]
 
 

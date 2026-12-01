@@ -269,3 +269,119 @@ class TestDualAccountPartialDegradation:
         assert rep["rc"] == 4
         assert rep["status"] == "need_manual_main_login"
         assert rep["accounts"] == {}
+
+
+class TestWpfAndUiaFixes20261201:
+    def test_scan_uia_tree_unpacks_tuple_without_value_error(self, monkeypatch):
+        fake_uia = SimpleNamespace(
+            scan_tree=lambda hwnd, **kw: (
+                [{"hwnd": 901, "automation_id": "1001", "control_type": "Edit", "name": "", "rect": [0, 0, 50, 20]}],
+                {"truncated": False, "reason": "complete"},
+            )
+        )
+        monkeypatch.setattr(cu, "get_uia_backend", lambda: fake_uia)
+        nodes = cu.scan_uia_tree(1000)
+        assert len(nodes) == 1
+        assert nodes[0]["hwnd"] == 901
+
+    def test_deepest_child_at_skips_disabled_intermediate_d3d_window(self, monkeypatch):
+        children = {100: [200], 200: []}
+        rects = {100: (0, 0, 1800, 1000), 200: (0, 0, 1800, 1000)}
+        enabled = {100: True, 200: False}
+
+        fake_user32 = SimpleNamespace(
+            GetWindow=lambda h, cmd: children.get(h, [None])[0] if cmd == 5 else 0,
+            IsWindowEnabled=lambda h: enabled.get(h, True),
+        )
+        monkeypatch.setattr(tc, "USER32", fake_user32)
+        monkeypatch.setattr(tc, "_is_visible", lambda h: True)
+        monkeypatch.setattr(tc, "_rect", lambda h: rects[h])
+
+        assert tc._yh_deepest_child_at(100, 820, 65) == 100
+
+    def test_wpf_dropdown_fallback_respects_owner_idle_and_restores_cursor(self, monkeypatch):
+        # 1) Owner 活跃 (< 3s) 时 fail-closed 拒动鼠标
+        moved = []
+        fake_user32 = SimpleNamespace(
+            GetCursorPos=lambda pt: True,
+            SetCursorPos=lambda x, y: moved.append((x, y)) or True,
+            mouse_event=lambda *a: None,
+            IsIconic=lambda h: False,
+            SetWindowPos=lambda *a: True,
+        )
+        monkeypatch.setattr(tc, "IS_WINDOWS", True)
+        monkeypatch.setattr(tc, "USER32", fake_user32)
+        monkeypatch.setattr(tc, "_yh_owner_idle_seconds", lambda: 1.0)
+        steps = []
+        hit, clicked = tc._yh_wpf_dropdown_controlled_fallback(
+            1000, "acct1", {"x": 818.0, "y": 65.0}, [864.0, 65.0], steps,
+        )
+        assert hit is None and clicked is False
+        assert moved == []
+        assert any(s.get("step") == "wpf_dropdown_skip_owner_active_acct1" for s in steps)
+
+        # 2) Owner 空闲时点击并立即还原原指针位置
+        cur_pos = {"x": 50, "y": 60}
+
+        def fake_get_cursor(pt):
+            pt._obj.x = cur_pos["x"]
+            pt._obj.y = cur_pos["y"]
+            return True
+
+        monkeypatch.setattr(tc, "_yh_owner_idle_seconds", lambda: 10.0)
+        monkeypatch.setattr(tc, "_rect", lambda h: (0, 0, 1800, 1000))
+        monkeypatch.setattr(tc, "_window_from_point", lambda x, y: 1000)
+        monkeypatch.setattr(tc, "_root", lambda h: 1000)
+        monkeypatch.setattr(tc, "_yh_note_self_injection", lambda: None)
+        monkeypatch.setattr(tc, "_yh_capture_window_screen", lambda hwnd, prefix, capture_overlay=True: {"path": "x.png"})
+        monkeypatch.setattr(
+            tc,
+            "_yh_read_image",
+            lambda p: {"items": [{"text": "广发证券－曾*", "x": 830.0, "y": 110.0}]},
+        )
+        monkeypatch.setattr(tc.time, "sleep", lambda _s: None)
+        fake_user32.GetCursorPos = lambda byref_arg: setattr(byref_arg._obj, "x", 50) or setattr(byref_arg._obj, "y", 60) or True
+
+        steps2 = []
+        hit2, clicked2 = tc._yh_wpf_dropdown_controlled_fallback(
+            1000, "acct1", {"x": 818.0, "y": 65.0}, [864.0, 65.0], steps2,
+        )
+        assert clicked2 is True
+        assert hit2 is not None and "曾" in hit2["text"]
+        assert moved[-1] == (50, 60)  # 结束后立即还原原鼠标指针位置
+
+    def test_enum_panels_filters_new_feature_splash_popup(self, monkeypatch):
+        rects = {101: (100, 100, 788, 584), 102: (200, 150, 1120, 790)}
+        titles = {101: "交易新功能", 102: "网上股票交易系统5.0"}
+        monkeypatch.setattr(tc, "IS_WINDOWS", True)
+        monkeypatch.setattr(tc, "_pids_of", lambda _p: [500])
+        monkeypatch.setattr(tc, "_top_level_windows", lambda: [101, 102])
+        monkeypatch.setattr(tc, "_process_id", lambda _h: 500)
+        monkeypatch.setattr(tc, "_is_visible", lambda _h: True)
+        monkeypatch.setattr(tc, "_rect", lambda h: rects[h])
+        monkeypatch.setattr(tc, "_window_text", lambda h: titles[h])
+
+        panels = tc._yh_enum_panels()
+        assert [p["hwnd"] for p in panels] == [102]
+
+    def test_enum_panels_filters_blank_title_ie_promo_dialog(self, monkeypatch):
+        rects = {201: (100, 100, 788, 584), 202: (200, 150, 1120, 790)}
+        titles = {201: "", 202: "网上股票交易系统5.0"}
+        classes = {201: "#32770", 202: "Afx:00C80000:1", 2011: "Shell Embedding"}
+        children = {201: 2011}
+
+        fake_user32 = SimpleNamespace(
+            GetWindow=lambda h, cmd: children.get(h, 0) if cmd == 5 else 0,
+        )
+        monkeypatch.setattr(tc, "IS_WINDOWS", True)
+        monkeypatch.setattr(tc, "USER32", fake_user32)
+        monkeypatch.setattr(tc, "_pids_of", lambda _p: [500])
+        monkeypatch.setattr(tc, "_top_level_windows", lambda: [201, 202])
+        monkeypatch.setattr(tc, "_process_id", lambda _h: 500)
+        monkeypatch.setattr(tc, "_is_visible", lambda _h: True)
+        monkeypatch.setattr(tc, "_rect", lambda h: rects[h])
+        monkeypatch.setattr(tc, "_window_text", lambda h: titles[h])
+        monkeypatch.setattr(tc, "_yh_class_name", lambda h: classes.get(h, ""))
+
+        panels = tc._yh_enum_panels()
+        assert [p["hwnd"] for p in panels] == [202]

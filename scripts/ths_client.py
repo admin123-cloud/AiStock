@@ -2251,8 +2251,48 @@ def _yh_main_window_minimized() -> Optional[dict[str, Any]]:
     return best
 
 
+_YH_PANEL_EXCLUDED_TITLES = ("交易新功能", "功能介绍", "版本更新")
+
+
+def _yh_class_name(hwnd: int) -> str:
+    """只读读取 Win32 窗口类名（失败返回空串）。"""
+    if not hwnd or not IS_WINDOWS or USER32 is None or not hasattr(USER32, "GetClassNameW"):
+        return ""
+    try:
+        buf = ctypes.create_unicode_buffer(128)
+        n = int(USER32.GetClassNameW(int(hwnd), buf, 128) or 0)
+        return str(buf.value[:n]) if n > 0 else ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _yh_is_promo_dialog(hwnd: int, title: str, cls: str) -> bool:
+    """识别 xiadan.exe 内嵌网页推广弹窗（如 688x484 空标题 #32770 + Shell Embedding/IE）。"""
+    if any(tok in title for tok in _YH_PANEL_EXCLUDED_TITLES):
+        return True
+    if "网上股票交易" in title:
+        return False
+    if title and cls and not cls.startswith("Afx:"):
+        return True
+    if cls == "#32770" and not title and USER32 is not None and hasattr(USER32, "GetWindow"):
+        # 有界 BFS 最多检查 24 个子窗：发现 Shell Embedding / Internet Explorer_Server 即为推广弹窗
+        queue = [int(hwnd)]
+        seen: set[int] = set()
+        while queue and len(seen) < 24:
+            cur = queue.pop(0)
+            ch = int(USER32.GetWindow(cur, 5) or 0)  # GW_CHILD
+            while ch and ch not in seen and len(seen) < 24:
+                seen.add(ch)
+                c_cls = _yh_class_name(ch)
+                if c_cls in ("Shell Embedding", "Shell DocObject View", "Internet Explorer_Server"):
+                    return True
+                queue.append(ch)
+                ch = int(USER32.GetWindow(ch, 2) or 0)  # GW_HWNDNEXT
+    return False
+
+
 def _yh_enum_panels() -> list[dict[str, Any]]:
-    """F12 交易面板枚举（xiadan PID 过滤 + IsWindowVisible + 宽>300）。
+    """F12 交易面板枚举（xiadan PID 过滤 + IsWindowVisible + 宽>300 + 过滤广告/内嵌IE推广弹窗）。
     面板句柄随重渲染变化 → 每次调用重新枚举，绝不缓存。"""
     _require_windows()
     pids = set(_pids_of(YH_PANEL_PROCESS))
@@ -2264,10 +2304,70 @@ def _yh_enum_panels() -> list[dict[str, Any]]:
         width, height = right - left, bottom - top
         if width <= 300 or height <= 0:
             continue
+        title = _window_text(hwnd)
+        cls = _yh_class_name(hwnd)
+        if _yh_is_promo_dialog(int(hwnd), title, cls):
+            continue
+        if title and "网上股票交易" not in title and width < 760:
+            continue
         out.append({"hwnd": int(hwnd), "pid": int(_process_id(hwnd)),
                     "rect": [left, top, right, bottom], "width": width,
-                    "height": height, "title": _window_text(hwnd)})
-    out.sort(key=lambda w: w["width"] * w["height"], reverse=True)
+                    "height": height, "title": title, "class_name": cls})
+    out.sort(
+        key=lambda w: (0 if "网上股票交易" in str(w.get("title") or "") else 1, -(w["width"] * w["height"])),
+    )
+    return out
+
+
+def _yh_dismiss_promo_dialogs() -> list[int]:
+    """后台发送 WM_CLOSE 安全关闭 xiadan.exe 推广弹窗（如 688x484 空标题 IE 弹窗），零鼠标零抢焦点。"""
+    if not IS_WINDOWS or USER32 is None or not hasattr(USER32, "PostMessageW"):
+        return []
+    closed: list[int] = []
+    try:
+        pids = set(_pids_of(YH_PANEL_PROCESS))
+        for hwnd in _top_level_windows():
+            if _process_id(hwnd) not in pids or not _is_visible(hwnd):
+                continue
+            left, top, right, bottom = _rect(hwnd)
+            if right - left <= 300 or bottom - top <= 0:
+                continue
+            title = _window_text(hwnd)
+            cls = _yh_class_name(hwnd)
+            if _yh_is_promo_dialog(int(hwnd), title, cls):
+                if USER32.PostMessageW(int(hwnd), 0x0010, 0, 0):  # WM_CLOSE
+                    closed.append(int(hwnd))
+        if closed:
+            time.sleep(0.35)
+    except Exception:  # noqa: BLE001
+        pass
+    return closed
+
+
+def _yh_enum_minimized_panels() -> list[dict[str, Any]]:
+    """枚举被最小化到任务栏的 xiadan 交易面板（IsIconic=True 且含「网上股票交易」）。"""
+    _require_windows()
+    pids = set(_pids_of(YH_PANEL_PROCESS))
+    out: list[dict[str, Any]] = []
+    for hwnd in _top_level_windows():
+        if _process_id(hwnd) not in pids or not _is_visible(hwnd):
+            continue
+        is_iconic = bool(USER32.IsIconic(int(hwnd))) if USER32 is not None else False
+        if not is_iconic:
+            continue
+        title = _window_text(hwnd)
+        if "网上股票交易" not in title:
+            continue
+        left, top, right, bottom = _rect(hwnd)
+        out.append({
+            "hwnd": int(hwnd),
+            "pid": int(_process_id(hwnd)),
+            "rect": [left, top, right, bottom],
+            "width": right - left,
+            "height": bottom - top,
+            "title": title,
+            "minimized": True,
+        })
     return out
 
 
@@ -2455,7 +2555,7 @@ def _yh_ensure_quote_page(
 
     # 1) 轮询等待主窗从冷启动黑屏渲染就绪，期间若发现中心升级说明弹窗自动安全清除
     ready_deadline = time.monotonic() + max(10.0, float(wait_seconds))
-    max_extended_deadline = ready_deadline + 6.0
+    max_extended_deadline = ready_deadline + 30.0
     quote_hit: Optional[dict[str, Any]] = None
     esc_tried = False
     popup_dismissed = 0
@@ -2483,14 +2583,14 @@ def _yh_ensure_quote_page(
                 "is_iconic": bool(cap.get("is_iconic")),
             })
             if not blank_extended and ready_deadline < max_extended_deadline:
-                ready_deadline = min(max_extended_deadline, ready_deadline + 4.0)
+                ready_deadline = min(max_extended_deadline, ready_deadline + 28.0)
                 blank_extended = True
-            if blank_frames in (2, 4) and IS_WINDOWS and USER32 is not None:
+            if blank_frames in (2, 6, 12) and IS_WINDOWS and USER32 is not None:
                 try:
                     USER32.ShowWindow(hwnd, 4)  # SW_SHOWNOACTIVATE 唤醒无焦点绘制
                 except Exception:  # noqa: BLE001
                     pass
-            time.sleep(0.6)
+            time.sleep(0.8)
             continue
 
         read = _yh_read_image(cap["path"])
@@ -2562,6 +2662,147 @@ def _yh_ensure_quote_page(
             return trade_hit, steps
     steps.append({"step": "topbar_trade_not_found_after_quote"})
     return None, steps
+
+
+def _yh_wpf_dropdown_controlled_fallback(
+    hwnd: int,
+    acct: str,
+    trade_hit: dict[str, Any],
+    arrow_xy: list[float],
+    steps: list[dict[str, Any]],
+) -> tuple[Optional[dict[str, Any]], bool]:
+    """WPF 顶栏菜单兜底：仅限 lumi.exe/happExe.exe 行情顶栏账号下拉（绝不触碰 xiadan.exe）。
+    原因：实机验证 HwndWrapper[happExe] 忽略纯后台 PostMessageW，依赖系统真实指针位置与激活态。
+    安全门禁：要求桌面解锁且 Owner 空闲 >= 3s；操作后立即还原原指针位置与状态。"""
+    if not IS_WINDOWS or USER32 is None:
+        return None, False
+    if not all(hasattr(USER32, fn) for fn in ("GetCursorPos", "SetCursorPos", "mouse_event")):
+        return None, False
+    try:
+        if float(_yh_owner_idle_seconds()) < 3.0:
+            steps.append({"step": f"wpf_dropdown_skip_owner_active_{acct}"})
+            return None, False
+    except Exception:  # noqa: BLE001
+        steps.append({"step": f"wpf_dropdown_skip_idle_err_{acct}"})
+        return None, False
+
+    orig_pt = wintypes.POINT()
+    has_orig = bool(USER32.GetCursorPos(ctypes.byref(orig_pt)))
+    left, top, _r, _b = _rect(int(hwnd))
+    tx, ty = int(left + float(trade_hit["x"])), int(top + float(trade_hit["y"]))
+    ax, ay = int(left + float(arrow_xy[0])), int(top + float(arrow_xy[1]))
+    topmost_used = False
+
+    def _safe_move(sx: int, sy: int) -> bool:
+        ok = bool(USER32.SetCursorPos(int(sx), int(sy)))
+        if ok:
+            _yh_note_self_injection()
+        return ok
+
+    def _safe_click(sx: int, sy: int) -> bool:
+        if not _safe_move(sx, sy):
+            return False
+        time.sleep(0.05)
+        USER32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        time.sleep(0.05)
+        USER32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+        _yh_note_self_injection()
+        return True
+
+    def _same_main_app(hit_hwnd: int) -> bool:
+        if not hit_hwnd:
+            return True
+        if int(hit_hwnd) == int(hwnd) or _root(int(hit_hwnd)) == _root(int(hwnd)):
+            return True
+        try:
+            p_hit = int(_process_id(int(hit_hwnd)) or 0)
+            p_tgt = int(_process_id(int(hwnd)) or 0)
+            if p_hit > 0 and p_hit == p_tgt:
+                return True
+            pids = set(_yh_main_pids())
+            return p_hit in pids
+        except Exception:  # noqa: BLE001
+            return False
+
+    try:
+        _yh_dismiss_promo_dialogs()
+        try:
+            if USER32.IsIconic(int(hwnd)):
+                USER32.ShowWindow(int(hwnd), 9)
+                time.sleep(0.3)
+            fg = int(USER32.GetForegroundWindow() or 0) if hasattr(USER32, "GetForegroundWindow") else 0
+            fg_tid = int(USER32.GetWindowThreadProcessId(fg, None) or 0) if (fg and hasattr(USER32, "GetWindowThreadProcessId")) else 0
+            tgt_tid = int(USER32.GetWindowThreadProcessId(int(hwnd), None) or 0) if hasattr(USER32, "GetWindowThreadProcessId") else 0
+            attached = bool(fg_tid and tgt_tid and fg_tid != tgt_tid and hasattr(USER32, "AttachThreadInput"))
+            if attached:
+                USER32.AttachThreadInput(fg_tid, tgt_tid, True)
+            try:
+                if hasattr(USER32, "AllowSetForegroundWindow"):
+                    USER32.AllowSetForegroundWindow(0xFFFFFFFF)
+                USER32.SetWindowPos(int(hwnd), 0xFFFFFFFF, 0, 0, 0, 0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+                topmost_used = True
+                if hasattr(USER32, "SetForegroundWindow"):
+                    USER32.SetForegroundWindow(int(hwnd))
+                if hasattr(USER32, "BringWindowToTop"):
+                    USER32.BringWindowToTop(int(hwnd))
+            finally:
+                if attached:
+                    USER32.AttachThreadInput(fg_tid, tgt_tid, False)
+            time.sleep(0.25)
+        except Exception as exc:  # noqa: BLE001
+            steps.append({"step": f"wpf_dropdown_raise_err_{acct}", "error": type(exc).__name__})
+            return None, False
+
+        hit_w = _window_from_point(ax, ay)
+        if hit_w and not _same_main_app(hit_w):
+            steps.append({"step": f"wpf_dropdown_covered_{acct}", "hit_hwnd": int(hit_w)})
+            return None, False
+
+        # 先真实悬停再尝试点击按钮（中心/箭头）
+        if not _safe_move(tx, ty):
+            steps.append({"step": f"wpf_dropdown_cursor_denied_{acct}"})
+            return None, False
+        time.sleep(0.55)
+        cap_h = _yh_capture_window_screen(hwnd, f"trade_dropdown_{acct}_wpf_hover", capture_overlay=True)
+        items_h = list(_yh_read_image(cap_h["path"]).get("items") or [])
+        acct_hit = yh_find_dropdown_account_item(items_h, acct, anchor_xy=(trade_hit["x"], trade_hit["y"]))
+        steps.append({"step": f"ocr_wpf_hover_{acct}", "item_count": len(items_h), "hit": acct_hit})
+
+        if acct_hit is None:
+            for cx_scr, cy_scr, tag in ((ax, ay, "arrow"), (tx, ty, "center")):
+                _safe_click(cx_scr, cy_scr)
+                time.sleep(0.6)
+                cap_c = _yh_capture_window_screen(hwnd, f"trade_dropdown_{acct}_wpf_{tag}", capture_overlay=True)
+                items_c = list(_yh_read_image(cap_c["path"]).get("items") or [])
+                acct_hit = yh_find_dropdown_account_item(items_c, acct, anchor_xy=(trade_hit["x"], trade_hit["y"]))
+                steps.append({"step": f"ocr_wpf_click_{tag}_{acct}", "item_count": len(items_c), "hit": acct_hit})
+                if acct_hit is not None:
+                    break
+
+        if acct_hit is None:
+            return None, False
+        if acct_hit.get("already_logged_in"):
+            steps.append({"step": f"wpf_account_already_logged_in_{acct}"})
+            return acct_hit, True
+
+        ix, iy = int(left + float(acct_hit["x"])), int(top + float(acct_hit["y"]))
+        clicked = _safe_click(ix, iy)
+        steps.append({"step": f"wpf_click_dropdown_account_{acct}", "hit": acct_hit, "clicked": clicked})
+        return acct_hit, clicked
+    finally:
+        if topmost_used:
+            try:
+                USER32.SetWindowPos(int(hwnd), 0xFFFFFFFE, 0, 0, 0, 0,
+                                    SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW)
+            except Exception:  # noqa: BLE001
+                pass
+        if has_orig:
+            try:
+                USER32.SetCursorPos(int(orig_pt.x), int(orig_pt.y))
+                _yh_note_self_injection()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def _yh_login_accounts_via_quote_dropdown(
@@ -2675,6 +2916,42 @@ def _yh_login_accounts_via_quote_dropdown(
             })
 
         if acct_hit is None:
+            # 补充尝试后台点击文字中心区（适配新版顶栏宽度变化）并用 PrintWindow 复扫防桌面浮窗遮挡
+            try:
+                click_c = _yh_click_window(hwnd, [float(trade_hit["x"]), float(trade_hit["y"])])
+                steps.append({"step": f"click_trade_center_{acct}", "hit": trade_hit, **click_c})
+                dd_cap_pw = _yh_capture_window_screen(hwnd, f"trade_dropdown_{acct}_pw", capture_overlay=False)
+                dd_items_pw = list(_yh_read_image(dd_cap_pw["path"]).get("items") or [])
+                acct_hit = yh_find_dropdown_account_item(
+                    dd_items_pw, acct, anchor_xy=(trade_hit["x"], trade_hit["y"]),
+                )
+                steps.append({
+                    "step": f"ocr_trade_dropdown_pw_{acct}",
+                    "item_count": len(dd_items_pw),
+                    "hit": acct_hit,
+                })
+            except Exception as exc:  # noqa: BLE001
+                steps.append({"step": f"click_trade_center_err_{acct}", "error": type(exc).__name__})
+
+        if acct_hit is None:
+            # WPF HwndWrapper[happExe] 忽略纯后台 PostMessageW 时启用受控空闲兜底，点毕立即还原鼠标
+            wpf_hit, wpf_clicked = _yh_wpf_dropdown_controlled_fallback(
+                hwnd, acct, trade_hit, arrow_xy, steps,
+            )
+            if wpf_clicked and wpf_hit is not None:
+                if wpf_hit.get("already_logged_in") and idx < len(acct_list) - 1:
+                    time.sleep(0.3)
+                    continue
+                logged_panel = _wait_panel_settled()
+                steps.append({
+                    "step": f"panel_settled_{acct}",
+                    "logged_in": logged_panel is not None,
+                    "hwnd": logged_panel["hwnd"] if logged_panel else None,
+                    "via": "wpf_controlled_fallback",
+                })
+                if logged_panel is not None:
+                    time.sleep(1.2)
+                continue
             try:
                 USER32.keybd_event(VK_ESCAPE, 0, 0, 0)
                 time.sleep(0.05)
@@ -2901,7 +3178,7 @@ def _yh_click_screen(sx: int, sy: int) -> dict[str, Any]:
 
 
 def _yh_deepest_child_at(root_hwnd: int, sx: int, sy: int) -> int:
-    """只读几何递归查找包含屏幕点 (sx, sy) 的最深层可见子窗（如 CEF Chrome_RenderWidgetHostHWND）。"""
+    """只读几何递归查找包含屏幕点 (sx, sy) 的最深层可见且已启用子窗（跳过禁用的 Intermediate D3D Window）。"""
     cur = int(root_hwnd)
     for _ in range(12):
         found = None
@@ -2909,7 +3186,13 @@ def _yh_deepest_child_at(root_hwnd: int, sx: int, sy: int) -> int:
         seen: set[int] = set()
         while ch and ch not in seen and len(seen) < 256:
             seen.add(ch)
-            if _is_visible(ch):
+            enabled = True
+            if hasattr(USER32, "IsWindowEnabled"):
+                try:
+                    enabled = bool(USER32.IsWindowEnabled(int(ch)))
+                except Exception:  # noqa: BLE001
+                    enabled = True
+            if enabled and _is_visible(ch):
                 cl, ct, cr, cb = _rect(ch)
                 if cl <= sx < cr and ct <= sy < cb:
                     found = ch
@@ -4562,6 +4845,10 @@ def run_switch_account(*, to: str, happ_exe: Path = YUANHANG_EXE_DEFAULT,
             if active:
                 cur = YH_ACCOUNTS[active]
                 menu_cands += [cur["label"], cur["masked_id"]]
+            else:
+                for _acct_key, _acct_meta in YH_ACCOUNTS.items():
+                    if _acct_meta.get("label"):
+                        menu_cands.append(_acct_meta["label"])
             hit = None
             for cand in menu_cands:
                 hit = yh_locate_text(read_menu["items"], (cand,), region=region)

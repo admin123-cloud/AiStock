@@ -113,7 +113,7 @@ def _inspect_panel_login_controls(panel_hwnd: int) -> dict[str, Any]:
                     str(n.get("automation_id") or ""),
                     n.get("control_type") or 0,
                     str(n.get("name") or ""),
-                    int(n.get("native_hwnd") or 0),
+                    int(n.get("native_hwnd") or n.get("hwnd") or 0),
                     list(n.get("rect") or [0, 0, 0, 0]),
                 )
         else:
@@ -427,7 +427,26 @@ def bootstrap_cold_start(
     except Exception:  # noqa: BLE001
         ro_chain = None
     if ro_chain is not None:
+        dismiss_fn = getattr(tc, "_yh_dismiss_promo_dialogs", None)
+        if callable(dismiss_fn):
+            closed_promos = dismiss_fn()
+            if closed_promos:
+                steps.append({"step": "dismiss_promo_dialogs", "hwnds": closed_promos})
         existing_panels = tc._yh_enum_panels()
+        if not existing_panels:
+            min_panel_fn = getattr(tc, "_yh_enum_minimized_panels", None)
+            if callable(min_panel_fn):
+                try:
+                    min_panels = min_panel_fn() or []
+                except Exception:  # noqa: BLE001
+                    min_panels = []
+                if min_panels and tc.IS_WINDOWS and tc.USER32 is not None:
+                    ph = int(min_panels[0]["hwnd"])
+                    tc.USER32.ShowWindow(ph, 9)  # SW_RESTORE 恢复真实交易面板
+                    steps.append({"step": "restore_minimized_panel", "hwnd": ph, "title": min_panels[0].get("title")})
+                    result["interacted"] = True
+                    time.sleep(0.45)
+                    existing_panels = tc._yh_enum_panels()
         if existing_panels and not tc._yh_uia_login_page(existing_panels[0]["hwnd"]):
             steps.append({
                 "step": "ro_chain_ready",
@@ -1417,6 +1436,12 @@ def run_multi_account_task(
                     on_heartbeat=on_heartbeat,
                 )
 
+            dismiss_fn = getattr(tc, "_yh_dismiss_promo_dialogs", None)
+            if callable(dismiss_fn):
+                try:
+                    dismiss_fn()
+                except Exception:  # noqa: BLE001
+                    pass
             with _scoped_ro_idle_ms(min_idle_seconds):
                 read_rep = tc.run_read_account(
                     account=acct,
