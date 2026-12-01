@@ -398,8 +398,11 @@ def test_phase2_bridge_state_order_reconcile_and_http_roundtrip(tmp_path) -> Non
     """验证 :8791 桥接的 /qmt/state、/qmt/order、/qmt/reconcile 与瞬态 HTTP 服务闭环。"""
     import threading
     import urllib.request
+    from datetime import datetime
     from http.server import ThreadingHTTPServer
+    from research.qmt_auto.qmt_local_bridge_stub import BJ_TZ
 
+    today_str = datetime.now(BJ_TZ).strftime("%Y-%m-%d")
     bridge_dir = tmp_path / "qmt_bridge"
     bridge_dir.mkdir(parents=True, exist_ok=True)
     (bridge_dir / "account_local.json").write_text('{"account_id": "TEST_ACCT_8791"}', encoding="utf-8")
@@ -422,9 +425,9 @@ def test_phase2_bridge_state_order_reconcile_and_http_roundtrip(tmp_path) -> Non
         assert st["runtime_config"]["panic_mirror_mode"] == "PANIC_30_30_40"
 
         for route, body in (
-            ("/qmt/state", {"account_id": "TEST_ACCT_8791", "lock_state": {"last_rebal_date": "2026-11-30", "locked_regime": "defensive"}, "oms_state": {"trade_date": "2026-11-30", "daily_order_count": 2}}),
-            ("/qmt/order", {"trade_date": "2026-11-30", "order_remark": "AS_1", "code": "511260.SH", "side": "BUY", "status": "SUBMITTED", "filled_shares": 0}),
-            ("/qmt/order", {"trade_date": "2026-11-30", "order_remark": "AS_1", "code": "511260.SH", "status": "SUBMITTED", "filled_shares": 0}),
+            ("/qmt/state", {"account_id": "TEST_ACCT_8791", "lock_state": {"last_rebal_date": today_str, "locked_regime": "defensive"}, "oms_state": {"trade_date": today_str, "daily_order_count": 2}}),
+            ("/qmt/order", {"trade_date": today_str, "order_remark": "AS_1", "code": "511260.SH", "side": "BUY", "status": "SUBMITTED", "filled_shares": 0}),
+            ("/qmt/order", {"trade_date": today_str, "order_remark": "AS_1", "code": "511260.SH", "status": "SUBMITTED", "filled_shares": 0}),
             ("/qmt/reconcile", {"account_id": "TEST_ACCT_8791", "holdings": {"511260.SH": {"volume": 100}}, "target_codes": ["511260.SH", "159985.SZ"]}),
         ):
             req = urllib.request.Request(base + route, data=json.dumps(body).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
@@ -435,7 +438,7 @@ def test_phase2_bridge_state_order_reconcile_and_http_roundtrip(tmp_path) -> Non
         with urllib.request.urlopen(base + "/qmt/status?account_id=TEST_ACCT_8791", timeout=3.0) as resp:
             status_doc = json.loads(resp.read().decode("utf-8"))
         assert status_doc["today_orders_count"] == 1
-        assert status_doc["lock_state"]["last_rebal_date"] == "2026-11-30"
+        assert status_doc["lock_state"]["last_rebal_date"] == today_str
         assert status_doc["reconcile"]["aligned"] is False
         assert status_doc["reconcile"]["missing_targets"] == ["159985.SZ"]
     finally:
