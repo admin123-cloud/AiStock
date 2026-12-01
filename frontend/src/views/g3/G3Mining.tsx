@@ -576,13 +576,13 @@ export default function G3Mining({ embedded = false }: { embedded?: boolean } = 
                           {fmtSigned(item.segments.val.avg_ret_pct)} / {item.segments.val.trades_count}
                         </TableCell>
                         <TableCell className="font-mono text-xs">
-                          <span className={item.segments.oos.avg_ret_pct >= 0 ? 'text-emerald-300 font-semibold' : 'text-red-300'}>
+                          <span className={item.segments.oos.avg_ret_pct >= 0 ? 'text-rose-300 font-semibold' : 'text-emerald-300'}>
                             {fmtSigned(item.segments.oos.avg_ret_pct)}
                           </span>{' '}
                           <span className="text-zinc-400">({item.segments.oos.win_rate_pct.toFixed(1)}%)</span>
                         </TableCell>
                         <TableCell className="font-mono text-xs">
-                          <span className={item.segments.oos.cum_ret_pct >= 0 ? 'text-emerald-300' : 'text-red-300'}>
+                          <span className={item.segments.oos.cum_ret_pct >= 0 ? 'text-rose-300' : 'text-emerald-300'}>
                             {fmtSigned(item.segments.oos.cum_ret_pct, 1)}
                           </span>{' '}
                           <span className="text-blue-300">({fmtSigned(item.segments.oos.excess_ret_pct, 1)})</span>

@@ -302,7 +302,7 @@ export default function G3Desk() {
                   <div className="text-sm text-zinc-300">上证指数 vs MA20</div>
                   <div
                     className={`mt-1 font-mono text-2xl font-bold ${
-                      idxBiasMa20 != null && idxBiasMa20 >= 0 ? 'text-emerald-300' : 'text-red-300'
+                      idxBiasMa20 != null && idxBiasMa20 >= 0 ? 'text-rose-300' : 'text-emerald-300'
                     }`}
                   >
                     {idx?.close != null ? fmtNum(idx.close, 0) : '—'}

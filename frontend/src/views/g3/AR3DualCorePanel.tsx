@@ -709,10 +709,10 @@ export default function AR3DualCorePanel({
               <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-zinc-800/80 pt-2.5 lg:grid-cols-12">
                 <div className="flex flex-wrap items-center gap-3 lg:col-span-5 font-mono text-[11px]">
                   <span className="text-zinc-400">近20日赚钱效应 ({me.window}):</span>
-                  <span className={(me.f2a.avg_5d_ret_pct ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                  <span className={(me.f2a.avg_5d_ret_pct ?? 0) >= 0 ? 'text-rose-300' : 'text-emerald-300'}>
                     F2A趋势 5日均 <b>{fmtSigned(me.f2a.avg_5d_ret_pct)}</b> (胜{me.f2a.win_rate_pct ?? '—'}% · {me.f2a.samples}笔)
                   </span>
-                  <span className={(me.f3a.avg_5d_ret_pct ?? 0) >= 0 ? 'text-emerald-300' : 'text-rose-300'}>
+                  <span className={(me.f3a.avg_5d_ret_pct ?? 0) >= 0 ? 'text-rose-300' : 'text-emerald-300'}>
                     F3A回踩 5日均 <b>{fmtSigned(me.f3a.avg_5d_ret_pct)}</b> (胜{me.f3a.win_rate_pct ?? '—'}% · {me.f3a.samples}笔)
                   </span>
                 </div>

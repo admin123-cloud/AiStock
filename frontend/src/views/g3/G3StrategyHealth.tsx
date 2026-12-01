@@ -16,6 +16,15 @@ const fmtSigned = (v?: number | null, digits = 2, suffix = '%'): string => {
   return `${n > 0 ? '+' : ''}${n.toFixed(digits)}${suffix}`
 }
 
+/** A股配色规范：红涨绿跌 */
+const pnlColor = (v?: number | null): string => {
+  if (v == null || !Number.isFinite(Number(v))) return 'text-zinc-400'
+  const n = Number(v)
+  if (n > 0) return 'text-rose-400'
+  if (n < 0) return 'text-emerald-400'
+  return 'text-zinc-300'
+}
+
 const lightBadgeColor = (light: HealthLight | string): 'emerald' | 'amber' | 'rose' | 'zinc' => {
   if (light === 'green') return 'emerald'
   if (light === 'yellow') return 'amber'
@@ -401,7 +410,7 @@ export default function G3StrategyHealth() {
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3 xl:col-span-6">
               {/* 短期方向领跑 Top 2 */}
               <Card className="p-4">
-                <div className="text-[11px] font-semibold text-emerald-300">短期方向雷达 · 领跑战法</div>
+                <div className="text-[11px] font-semibold text-amber-300">短期方向雷达 · 领跑战法</div>
                 <div className="mt-2 space-y-2.5">
                   {(data.action_brief?.short_term_leaders || []).map((ld) => (
                     <button
@@ -412,12 +421,13 @@ export default function G3StrategyHealth() {
                     >
                       <div className="flex items-center justify-between gap-1">
                         <span className="truncate text-xs font-medium text-zinc-100">{ld.name}</span>
-                        <span className="shrink-0 font-mono text-xs font-semibold text-emerald-400">
+                        <span className={`shrink-0 font-mono text-xs font-semibold ${pnlColor(ld.ret_20d_pct)}`}>
                           20d {fmtSigned(ld.ret_20d_pct, 1)}
                         </span>
                       </div>
                       <div className="mt-0.5 text-[10px] text-zinc-400">
-                        5d {fmtSigned(ld.ret_5d_pct, 1)} · 60d {fmtSigned(ld.ret_60d_pct, 1)}
+                        5d <span className={pnlColor(ld.ret_5d_pct)}>{fmtSigned(ld.ret_5d_pct, 1)}</span> · 60d{' '}
+                        <span className={pnlColor(ld.ret_60d_pct)}>{fmtSigned(ld.ret_60d_pct, 1)}</span>
                       </div>
                       <div className="mt-1 text-[10px] leading-snug text-zinc-500">{ld.crowding_note}</div>
                     </button>
@@ -433,7 +443,7 @@ export default function G3StrategyHealth() {
                     <Badge
                       color={
                         data.action_brief.breakout_precursor.status === 'warming'
-                          ? 'emerald'
+                          ? 'rose'
                           : data.action_brief.breakout_precursor.status === 'cold'
                             ? 'zinc'
                             : 'amber'
@@ -466,25 +476,19 @@ export default function G3StrategyHealth() {
 
               {/* 短线情绪去伪对照 */}
               <Card className="p-4">
-                <div className="text-[11px] font-semibold text-rose-300">短线情绪去伪对照</div>
+                <div className="text-[11px] font-semibold text-amber-300">短线情绪去伪对照</div>
                 {data.action_brief?.relay_reality_check ? (
                   <>
                     <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
                       <div className="rounded bg-zinc-900 p-2">
                         <div className="text-[10px] text-zinc-500">理论情绪60d</div>
-                        <div className="font-mono font-bold text-purple-300">
+                        <div className={`font-mono font-bold ${pnlColor(data.action_brief.relay_reality_check.theoretical_60d_pct)}`}>
                           {fmtSigned(data.action_brief.relay_reality_check.theoretical_60d_pct, 1)}
                         </div>
                       </div>
                       <div className="rounded bg-zinc-900 p-2">
                         <div className="text-[10px] text-zinc-500">可成交首板60d</div>
-                        <div
-                          className={`font-mono font-bold ${
-                            data.action_brief.relay_reality_check.executable_60d_pct >= 0
-                              ? 'text-emerald-400'
-                              : 'text-rose-400'
-                          }`}
-                        >
+                        <div className={`font-mono font-bold ${pnlColor(data.action_brief.relay_reality_check.executable_60d_pct)}`}>
                           {fmtSigned(data.action_brief.relay_reality_check.executable_60d_pct, 1)}
                         </div>
                       </div>
@@ -510,20 +514,20 @@ export default function G3StrategyHealth() {
                   </p>
                 </div>
               </div>
-              <Card className="overflow-x-auto">
+              <Card className="overflow-hidden">
                 <Table>
-                  <TableHeader>
+                  <TableHead>
                     <TableRow>
-                      <TableHead>战法 / 维度</TableHead>
+                      <TableHeader>战法 / 维度</TableHeader>
                       {data.regime_matrix.regimes.map((rg) => (
-                        <TableHead key={rg.key} className="text-center">
+                        <TableHeader key={rg.key} className="text-center">
                           <div>{rg.label}</div>
                           <div className="text-[10px] font-normal text-zinc-500">{rg.days} 天</div>
-                        </TableHead>
+                        </TableHeader>
                       ))}
-                      <TableHead className="text-center">最佳天气</TableHead>
+                      <TableHeader className="text-center">最佳天气</TableHeader>
                     </TableRow>
-                  </TableHeader>
+                  </TableHead>
                   <TableBody>
                     {data.regime_matrix.rows.map((row) => {
                       const canInspect = row.role === 'bench'
@@ -558,12 +562,12 @@ export default function G3StrategyHealth() {
                               val == null
                                 ? 'bg-zinc-900/40 text-zinc-500'
                                 : val >= 8
-                                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/30'
+                                  ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/30'
                                   : val > 0
-                                    ? 'bg-emerald-950/50 text-emerald-400'
+                                    ? 'bg-rose-950/50 text-rose-400'
                                     : val <= -10
-                                      ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/30'
-                                      : 'bg-rose-950/40 text-rose-400'
+                                      ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/30'
+                                      : 'bg-emerald-950/40 text-emerald-400'
                             return (
                               <TableCell key={rg.key} className="text-center">
                                 <div className={`mx-auto inline-block min-w-[92px] rounded-lg px-2 py-1 font-mono text-xs ${toneCls}`}>
@@ -587,227 +591,11 @@ export default function G3StrategyHealth() {
             </section>
           )}
 
-          {/* Section B: 策略生命体征心电图（4大硬核监控指标） */}
-          <section className="space-y-4">
-            <div>
-              <SectionTitle title="B. AR4.8 策略生命体征心电图（4 大先行早筛与熔断指标）" />
-              <p className="mt-1 text-xs text-zinc-400">
-                绝不等账户亏掉 20% 才后知后觉：盯死因子预测力 RankIC、相对 B0 防守逃生舱超额、近期闭环 PF 与实盘滑点
-              </p>
-            </div>
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
-              {/* 指标 1：滚动 40 日 RankIC */}
-              <Card className="p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-400">1. 选股因子预测力（滚动40日 RankIC）</span>
-                  <Badge color={lightBadgeColor(data.vital_signs.rank_ic.light)}>
-                    {lightLabel(data.vital_signs.rank_ic.light)}
-                  </Badge>
-                </div>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold text-zinc-100">
-                    {fmtSigned(data.vital_signs.rank_ic.latest_ic_40d, 4, '')}
-                  </span>
-                  <span className="text-xs text-zinc-400">
-                    20日: {fmtSigned(data.vital_signs.rank_ic.latest_ic_20d, 4, '')}
-                  </span>
-                </div>
-                <div className="mt-1.5 text-xs text-zinc-400">
-                  近40日正IC占比：<strong className="text-zinc-200">{data.vital_signs.rank_ic.pos_days_ratio_40d_pct}%</strong>
-                </div>
-                <div className="mt-1 text-[11px] text-zinc-500">{data.vital_signs.rank_ic.thresholds}</div>
-              </Card>
-
-              {/* 指标 2：相对 B0 防守底座超额 */}
-              <Card className="p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-400">2. 相对 B0 防守底座滚动超额</span>
-                  <Badge color={lightBadgeColor(data.vital_signs.excess_vs_b0.light)}>
-                    {lightLabel(data.vital_signs.excess_vs_b0.light)}
-                  </Badge>
-                </div>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold text-zinc-100">
-                    {fmtSigned(data.vital_signs.excess_vs_b0.excess_60d_pct, 2, '%')}
-                  </span>
-                  <span className="text-xs text-zinc-400">
-                    120日: {fmtSigned(data.vital_signs.excess_vs_b0.excess_120d_pct, 2, '%')}
-                  </span>
-                </div>
-                <div className="mt-1.5 text-xs text-zinc-400">
-                  B0 当前逃生舱：
-                  <span className="text-zinc-200">
-                    {data.vital_signs.excess_vs_b0.b0_current_holdings.map((h) => `${h.name}(${h.weight_pct}%)`).join(' + ') || '国债'}
-                  </span>
-                </div>
-                <div className="mt-1 text-[11px] text-zinc-500">{data.vital_signs.excess_vs_b0.thresholds}</div>
-              </Card>
-
-              {/* 指标 3：近 15 笔闭环滚动 PF */}
-              <Card className="p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-400">
-                    3. 近 {data.vital_signs.rolling_pf.window} 笔股票闭环滚动 PF
-                  </span>
-                  <Badge color={lightBadgeColor(data.vital_signs.rolling_pf.light)}>
-                    {lightLabel(data.vital_signs.rolling_pf.light)}
-                  </Badge>
-                </div>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold text-zinc-100">
-                    {data.vital_signs.rolling_pf.latest_pf != null ? data.vital_signs.rolling_pf.latest_pf.toFixed(2) : '—'}
-                  </span>
-                  <span className="text-xs text-zinc-400">
-                    胜率 {data.vital_signs.rolling_pf.latest_win_rate_pct ?? '—'}% · 均盈{' '}
-                    {fmtSigned(data.vital_signs.rolling_pf.latest_avg_ret_pct)}
-                  </span>
-                </div>
-                <div className="mt-1.5 text-xs text-zinc-400">
-                  冰点30m近{data.vital_signs.rolling_pf.panic_recent_count}笔：胜率{' '}
-                  <strong className="text-zinc-200">{data.vital_signs.rolling_pf.panic_recent_win_rate_pct ?? '—'}%</strong> · 均{' '}
-                  <strong className="text-zinc-200">{fmtSigned(data.vital_signs.rolling_pf.panic_recent_avg_ret_pct)}</strong>
-                </div>
-                <div className="mt-1 text-[11px] text-zinc-500">绿灯 PF≥1.30 · 黄灯 1.00~1.30 · 红灯 &lt;1.00</div>
-              </Card>
-
-              {/* 指标 4：实盘执行摩擦与滑点 */}
-              <Card className="p-4">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-400">4. 实盘执行单边滑点审计</span>
-                  <Badge color={lightBadgeColor(data.vital_signs.live_slippage.light)}>
-                    {lightLabel(data.vital_signs.live_slippage.light)}
-                  </Badge>
-                </div>
-                <div className="mt-2 flex items-baseline gap-2">
-                  <span className="text-2xl font-bold text-zinc-100">
-                    {data.vital_signs.live_slippage.avg_slippage_pct != null
-                      ? `${data.vital_signs.live_slippage.avg_slippage_pct.toFixed(3)}%`
-                      : '待实盘样本'}
-                  </span>
-                  <span className="text-xs text-zinc-400">
-                    匹配 {data.vital_signs.live_slippage.live_matched_orders} 笔
-                  </span>
-                </div>
-                <div className="mt-1.5 text-xs leading-relaxed text-zinc-400">{data.vital_signs.live_slippage.note}</div>
-              </Card>
-            </div>
-
-            {/* 心电图双折线区 */}
-            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-              <Card className="p-4">
-                <div className="mb-2 text-sm font-medium text-zinc-200">
-                  心电图 ① · AR4.8 选股因子滚动 RankIC（跌穿 0 轴即早期衰减红警）
-                </div>
-                <MultiLineSvgChart
-                  data={data.vital_signs.rank_ic.series_120d as unknown as Array<Record<string, unknown>>}
-                  xKey="date"
-                  zeroLine
-                  yDigits={3}
-                  lines={[
-                    { key: 'ic_40d_ma', label: '滚动 40日 RankIC (主监控)', color: '#f59e0b', width: 2.6 },
-                    { key: 'ic_20d_ma', label: '滚动 20日 RankIC (灵敏)', color: '#38bdf8', width: 1.6, dashed: true },
-                  ]}
-                />
-              </Card>
-              <Card className="p-4">
-                <div className="mb-2 text-sm font-medium text-zinc-200">
-                  心电图 ② · AR4.8 相对 B0 防守逃生舱滚动超额收益（%）
-                </div>
-                <MultiLineSvgChart
-                  data={data.vital_signs.excess_vs_b0.series_120d as unknown as Array<Record<string, unknown>>}
-                  xKey="date"
-                  zeroLine
-                  ySuffix="%"
-                  yDigits={1}
-                  lines={[
-                    { key: 'exc_60_pct', label: '滚动 60日超额 vs B0 (%)', color: '#10b981', width: 2.5 },
-                    { key: 'exc_120_pct', label: '滚动 120日超额 vs B0 (%)', color: '#a855f7', width: 1.8, dashed: true },
-                  ]}
-                />
-              </Card>
-            </div>
-
-            {/* 逐笔 CUSUM 与滚动 PF */}
-            {data.vital_signs.rolling_pf.series.length >= 2 && (
-              <Card className="p-4">
-                <div className="mb-2 text-sm font-medium text-zinc-200">
-                  心电图 ③ · 近 45 笔股票闭环交易 CUSUM 累积超额（%）与滚动 15 笔获利因子 PF
-                </div>
-                <MultiLineSvgChart
-                  data={data.vital_signs.rolling_pf.series as unknown as Array<Record<string, unknown>>}
-                  xKey="exit_date"
-                  zeroLine
-                  yDigits={1}
-                  lines={[
-                    { key: 'cusum_ret_pct', label: '逐笔 CUSUM 累积收益(%)', color: '#f59e0b', width: 2.4 },
-                    { key: 'rolling_pf', label: '近15笔滚动 PF (倍)', color: '#38bdf8', width: 1.8, dashed: true },
-                  ]}
-                />
-              </Card>
-            )}
-          </section>
-
-          {/* Section A: 市场风格显微镜 */}
-          <section className="space-y-4">
-            <div>
-              <SectionTitle title="A. 市场风格显微镜（5 维客观多空收益率）" />
-              <p className="mt-1 text-xs text-zinc-400">
-                严格 T-1 全市场截面分组 → T 日等权收益，不靠猜测，直接量化当下资金在奖励哪一种赚钱方式
-              </p>
-            </div>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
-              {data.market_style.cards.map((c) => {
-                const pos = c.ret_60d_pct >= 0
-                return (
-                  <Card key={c.key} className="p-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-zinc-200">{c.label}</span>
-                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: c.color }} />
-                    </div>
-                    <div className="mt-2 flex items-baseline justify-between">
-                      <span className={`text-xl font-bold ${pos ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {fmtSigned(c.ret_60d_pct)}
-                      </span>
-                      <span className="text-[11px] text-zinc-400">60日多空</span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between text-xs text-zinc-400">
-                      <span>20日: <strong className="text-zinc-200">{fmtSigned(c.ret_20d_pct)}</strong></span>
-                      <span>120日: <strong className="text-zinc-200">{fmtSigned(c.ret_120d_pct)}</strong></span>
-                    </div>
-                    <div className="mt-2 rounded bg-zinc-800/80 px-2 py-1 text-[11px] text-zinc-300">
-                      当前占优：<strong className="text-amber-300">{c.winner_60d}</strong>
-                    </div>
-                    <p className="mt-1.5 text-[11px] leading-snug text-zinc-500">{c.desc}</p>
-                  </Card>
-                )
-              })}
-            </div>
-
-            <Card className="p-4">
-              <div className="mb-2 text-sm font-medium text-zinc-200">
-                近 120 个交易日 · 5 大市场风格多空累计演化曲线（%）
-              </div>
-              <MultiLineSvgChart
-                data={data.market_style.curve_120d as unknown as Array<Record<string, unknown>>}
-                xKey="date"
-                zeroLine
-                ySuffix="%"
-                yDigits={1}
-                lines={data.market_style.cards.map((c) => ({
-                  key: c.key,
-                  label: c.label,
-                  color: c.color,
-                  width: c.key === 'equity_vs_b0' || c.key === 'mom_vs_rev' ? 2.5 : 1.7,
-                }))}
-              />
-            </Card>
-          </section>
-
-          {/* Section C: 模拟替补席实时考场 */}
+          {/* 模块 B: 12 路公平撮合斗兽场 */}
           <section className="space-y-4">
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
-                <SectionTitle title="C. 模拟替补席实时考场（12 路 A 股主流战法 · 公平撮合斗兽场）" />
+                <SectionTitle title="B. 模拟替补席实时考场（12 路 A 股主流战法 · 公平撮合斗兽场）" />
                 <p className="mt-1 text-xs text-zinc-400">
                   全部采用「T+1 开盘可成交价（剔除一字涨停）+ 真实换手双边摩擦 + 无信号留现金」统一尺子，以 B0 为标尺同台厮杀
                 </p>
@@ -931,21 +719,21 @@ export default function G3StrategyHealth() {
 
             <Card className="overflow-hidden">
               <Table>
-                <TableHeader>
+                <TableHead>
                   <TableRow>
-                    <TableHead>策略 / 影子角色</TableHead>
-                    <TableHead>风格维度</TableHead>
-                    <TableHead className="text-right">近20日</TableHead>
-                    <TableHead className="text-right">近60日</TableHead>
-                    <TableHead className="text-right">近120日</TableHead>
-                    <TableHead className="text-right">近1年 / 卡玛</TableHead>
-                    <TableHead className="text-right">近1年回撤</TableHead>
-                    <TableHead className="text-right">60日超额 vs B0</TableHead>
-                    <TableHead className="text-right">AR4.8相关性</TableHead>
-                    <TableHead className="text-right">日换手 / 在仓</TableHead>
-                    <TableHead>状态 / 操作</TableHead>
+                    <TableHeader>策略 / 影子角色</TableHeader>
+                    <TableHeader>风格维度</TableHeader>
+                    <TableHeader className="text-right">近20日</TableHeader>
+                    <TableHeader className="text-right">近60日</TableHeader>
+                    <TableHeader className="text-right">近120日</TableHeader>
+                    <TableHeader className="text-right">近1年 / 卡玛</TableHeader>
+                    <TableHeader className="text-right">近1年回撤</TableHeader>
+                    <TableHeader className="text-right">60日超额 vs B0</TableHeader>
+                    <TableHeader className="text-right">AR4.8相关性</TableHeader>
+                    <TableHeader className="text-right">日换手 / 在仓</TableHeader>
+                    <TableHeader>状态 / 操作</TableHeader>
                   </TableRow>
-                </TableHeader>
+                </TableHead>
                 <TableBody>
                   {filteredRows.map((r) => {
                     const ck = r.curve_key || r.id
@@ -966,7 +754,7 @@ export default function G3StrategyHealth() {
                           {r.current_holdings.length > 0 && (
                             <div className="mt-1 flex flex-wrap gap-1">
                               {r.current_holdings.map((h) => (
-                                <span key={h.ts_code} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                <span key={h.ts_code} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-sky-300">
                                   {h.name} {h.weight_pct}%
                                 </span>
                               ))}
@@ -979,24 +767,20 @@ export default function G3StrategyHealth() {
                             <div className="mt-1 text-[10px] text-zinc-500">最适：{r.best_regime_label}</div>
                           )}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs">{fmtSigned(m.ret20)}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{fmtSigned(m.ret60)}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{fmtSigned(m.ret120)}</TableCell>
+                        <TableCell className={`text-right font-mono text-xs ${pnlColor(m.ret20)}`}>{fmtSigned(m.ret20)}</TableCell>
+                        <TableCell className={`text-right font-mono text-xs ${pnlColor(m.ret60)}`}>{fmtSigned(m.ret60)}</TableCell>
+                        <TableCell className={`text-right font-mono text-xs ${pnlColor(m.ret120)}`}>{fmtSigned(m.ret120)}</TableCell>
                         <TableCell className="text-right font-mono text-xs">
-                          <div className="font-semibold">{fmtSigned(m.ret1y)}</div>
+                          <div className={`font-semibold ${pnlColor(m.ret1y)}`}>{fmtSigned(m.ret1y)}</div>
                           {m.calmar1y != null && <div className="text-[10px] text-zinc-500">Calmar {m.calmar1y.toFixed(2)}</div>}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-rose-300">{m.maxDd1y.toFixed(1)}%</TableCell>
-                        <TableCell
-                          className={`text-right font-mono text-xs font-semibold ${
-                            (m.excB0_60 ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
+                        <TableCell className="text-right font-mono text-xs text-emerald-400">{m.maxDd1y.toFixed(1)}%</TableCell>
+                        <TableCell className={`text-right font-mono text-xs font-semibold ${pnlColor(m.excB0_60)}`}>
                           {fmtSigned(m.excB0_60)}
                         </TableCell>
                         <TableCell className="text-right font-mono text-xs">
                           {r.corr_with_ar48 != null ? (
-                            <span className={lowCorr ? 'font-semibold text-emerald-400' : 'text-zinc-300'}>
+                            <span className={lowCorr ? 'font-semibold text-sky-300' : 'text-zinc-300'}>
                               {r.corr_with_ar48.toFixed(2)}
                               {lowCorr ? ' 正交' : ''}
                             </span>
@@ -1021,12 +805,12 @@ export default function G3StrategyHealth() {
                             {r.role === 'active' ? (
                               <Badge color="amber">现役主力</Badge>
                             ) : r.role === 'baseline' ? (
-                              <Badge color="emerald">永恒防御基准</Badge>
+                              <Badge color="sky">永恒防御基准</Badge>
                             ) : r.role === 'defense_alt' ? (
                               <Badge color="sky">高收益防御对照</Badge>
                             ) : r.role === 'bench' ? (
                               r.ready_to_promote ? (
-                                <Badge color="emerald">★ 达标可接棒</Badge>
+                                <Badge color="rose">★ 达标可接棒</Badge>
                               ) : (
                                 <Badge color="zinc">替补观察中</Badge>
                               )
@@ -1065,26 +849,242 @@ export default function G3StrategyHealth() {
             </Card>
           </section>
 
-          {/* Section D: B0 vs AR4.7 防守 ETF 13 年同台实算档案 */}
+          {/* Section C: 策略生命体征心电图（4大硬核监控指标） */}
+          <section className="space-y-4">
+            <div>
+              <SectionTitle title="C. AR4.8 策略生命体征心电图（4 大先行早筛与熔断指标）" />
+              <p className="mt-1 text-xs text-zinc-400">
+                绝不等账户亏掉 20% 才后知后觉：盯死因子预测力 RankIC、相对 B0 防守逃生舱超额、近期闭环 PF 与实盘滑点
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+              {/* 指标 1：滚动 40 日 RankIC */}
+              <Card className="p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-zinc-400">1. 选股因子预测力（滚动40日 RankIC）</span>
+                  <Badge color={lightBadgeColor(data.vital_signs.rank_ic.light)}>
+                    {lightLabel(data.vital_signs.rank_ic.light)}
+                  </Badge>
+                </div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="text-2xl font-bold text-zinc-100">
+                    {fmtSigned(data.vital_signs.rank_ic.latest_ic_40d, 4, '')}
+                  </span>
+                  <span className="text-xs text-zinc-400">
+                    20日: {fmtSigned(data.vital_signs.rank_ic.latest_ic_20d, 4, '')}
+                  </span>
+                </div>
+                <div className="mt-1.5 text-xs text-zinc-400">
+                  近40日正IC占比：<strong className="text-zinc-200">{data.vital_signs.rank_ic.pos_days_ratio_40d_pct}%</strong>
+                </div>
+                <div className="mt-1 text-[11px] text-zinc-500">{data.vital_signs.rank_ic.thresholds}</div>
+              </Card>
+
+              {/* 指标 2：相对 B0 防守底座超额 */}
+              <Card className="p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-zinc-400">2. 相对 B0 防守底座滚动超额</span>
+                  <Badge color={lightBadgeColor(data.vital_signs.excess_vs_b0.light)}>
+                    {lightLabel(data.vital_signs.excess_vs_b0.light)}
+                  </Badge>
+                </div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className={`text-2xl font-bold ${pnlColor(data.vital_signs.excess_vs_b0.excess_60d_pct)}`}>
+                    {fmtSigned(data.vital_signs.excess_vs_b0.excess_60d_pct, 2, '%')}
+                  </span>
+                  <span className="text-xs text-zinc-400">
+                    120日: {fmtSigned(data.vital_signs.excess_vs_b0.excess_120d_pct, 2, '%')}
+                  </span>
+                </div>
+                <div className="mt-1.5 text-xs text-zinc-400">
+                  B0 当前逃生舱：
+                  <span className="text-zinc-200">
+                    {data.vital_signs.excess_vs_b0.b0_current_holdings.map((h) => `${h.name}(${h.weight_pct}%)`).join(' + ') || '国债'}
+                  </span>
+                </div>
+                <div className="mt-1 text-[11px] text-zinc-500">{data.vital_signs.excess_vs_b0.thresholds}</div>
+              </Card>
+
+              {/* 指标 3：近 15 笔闭环滚动 PF */}
+              <Card className="p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-zinc-400">
+                    3. 近 {data.vital_signs.rolling_pf.window} 笔股票闭环滚动 PF
+                  </span>
+                  <Badge color={lightBadgeColor(data.vital_signs.rolling_pf.light)}>
+                    {lightLabel(data.vital_signs.rolling_pf.light)}
+                  </Badge>
+                </div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="text-2xl font-bold text-zinc-100">
+                    {data.vital_signs.rolling_pf.latest_pf != null ? data.vital_signs.rolling_pf.latest_pf.toFixed(2) : '—'}
+                  </span>
+                  <span className="text-xs text-zinc-400">
+                    胜率 {data.vital_signs.rolling_pf.latest_win_rate_pct ?? '—'}% · 均盈{' '}
+                    {fmtSigned(data.vital_signs.rolling_pf.latest_avg_ret_pct)}
+                  </span>
+                </div>
+                <div className="mt-1.5 text-xs text-zinc-400">
+                  冰点30m近{data.vital_signs.rolling_pf.panic_recent_count}笔：胜率{' '}
+                  <strong className="text-zinc-200">{data.vital_signs.rolling_pf.panic_recent_win_rate_pct ?? '—'}%</strong> · 均{' '}
+                  <strong className="text-zinc-200">{fmtSigned(data.vital_signs.rolling_pf.panic_recent_avg_ret_pct)}</strong>
+                </div>
+                <div className="mt-1 text-[11px] text-zinc-500">绿灯 PF≥1.30 · 黄灯 1.00~1.30 · 红灯 &lt;1.00</div>
+              </Card>
+
+              {/* 指标 4：实盘执行摩擦与滑点 */}
+              <Card className="p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-zinc-400">4. 实盘执行单边滑点审计</span>
+                  <Badge color={lightBadgeColor(data.vital_signs.live_slippage.light)}>
+                    {lightLabel(data.vital_signs.live_slippage.light)}
+                  </Badge>
+                </div>
+                <div className="mt-2 flex items-baseline gap-2">
+                  <span className="text-2xl font-bold text-zinc-100">
+                    {data.vital_signs.live_slippage.avg_slippage_pct != null
+                      ? `${data.vital_signs.live_slippage.avg_slippage_pct.toFixed(3)}%`
+                      : '待实盘样本'}
+                  </span>
+                  <span className="text-xs text-zinc-400">
+                    匹配 {data.vital_signs.live_slippage.live_matched_orders} 笔
+                  </span>
+                </div>
+                <div className="mt-1.5 text-xs leading-relaxed text-zinc-400">{data.vital_signs.live_slippage.note}</div>
+              </Card>
+            </div>
+
+            {/* 心电图双折线区 */}
+            <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+              <Card className="p-4">
+                <div className="mb-2 text-sm font-medium text-zinc-200">
+                  心电图 ① · AR4.8 选股因子滚动 RankIC（跌穿 0 轴即早期衰减红警）
+                </div>
+                <MultiLineSvgChart
+                  data={data.vital_signs.rank_ic.series_120d as unknown as Array<Record<string, unknown>>}
+                  xKey="date"
+                  zeroLine
+                  yDigits={3}
+                  lines={[
+                    { key: 'ic_40d_ma', label: '滚动 40日 RankIC (主监控)', color: '#f59e0b', width: 2.6 },
+                    { key: 'ic_20d_ma', label: '滚动 20日 RankIC (灵敏)', color: '#38bdf8', width: 1.6, dashed: true },
+                  ]}
+                />
+              </Card>
+              <Card className="p-4">
+                <div className="mb-2 text-sm font-medium text-zinc-200">
+                  心电图 ② · AR4.8 相对 B0 防守逃生舱滚动超额收益（%）
+                </div>
+                <MultiLineSvgChart
+                  data={data.vital_signs.excess_vs_b0.series_120d as unknown as Array<Record<string, unknown>>}
+                  xKey="date"
+                  zeroLine
+                  ySuffix="%"
+                  yDigits={1}
+                  lines={[
+                    { key: 'exc_60_pct', label: '滚动 60日超额 vs B0 (%)', color: '#10b981', width: 2.5 },
+                    { key: 'exc_120_pct', label: '滚动 120日超额 vs B0 (%)', color: '#a855f7', width: 1.8, dashed: true },
+                  ]}
+                />
+              </Card>
+            </div>
+
+            {/* 逐笔 CUSUM 与滚动 PF */}
+            {data.vital_signs.rolling_pf.series.length >= 2 && (
+              <Card className="p-4">
+                <div className="mb-2 text-sm font-medium text-zinc-200">
+                  心电图 ③ · 近 45 笔股票闭环交易 CUSUM 累积超额（%）与滚动 15 笔获利因子 PF
+                </div>
+                <MultiLineSvgChart
+                  data={data.vital_signs.rolling_pf.series as unknown as Array<Record<string, unknown>>}
+                  xKey="exit_date"
+                  zeroLine
+                  yDigits={1}
+                  lines={[
+                    { key: 'cusum_ret_pct', label: '逐笔 CUSUM 累积收益(%)', color: '#f59e0b', width: 2.4 },
+                    { key: 'rolling_pf', label: '近15笔滚动 PF (倍)', color: '#38bdf8', width: 1.8, dashed: true },
+                  ]}
+                />
+              </Card>
+            )}
+          </section>
+
+          {/* Section D: 市场风格显微镜 */}
+          <section className="space-y-4">
+            <div>
+              <SectionTitle title="D. 市场风格显微镜（5 维客观多空收益率）" />
+              <p className="mt-1 text-xs text-zinc-400">
+                严格 T-1 全市场截面分组 → T 日等权收益，不靠猜测，直接量化当下资金在奖励哪一种赚钱方式
+              </p>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-5">
+              {data.market_style.cards.map((c) => {
+                const pos = c.ret_60d_pct >= 0
+                return (
+                  <Card key={c.key} className="p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-zinc-200">{c.label}</span>
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: c.color }} />
+                    </div>
+                    <div className="mt-2 flex items-baseline justify-between">
+                      <span className={`text-xl font-bold ${pos ? 'text-rose-400' : 'text-emerald-400'}`}>
+                        {fmtSigned(c.ret_60d_pct)}
+                      </span>
+                      <span className="text-[11px] text-zinc-400">60日多空</span>
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-xs text-zinc-400">
+                      <span>20日: <strong className={pnlColor(c.ret_20d_pct)}>{fmtSigned(c.ret_20d_pct)}</strong></span>
+                      <span>120日: <strong className={pnlColor(c.ret_120d_pct)}>{fmtSigned(c.ret_120d_pct)}</strong></span>
+                    </div>
+                    <div className="mt-2 rounded bg-zinc-800/80 px-2 py-1 text-[11px] text-zinc-300">
+                      当前占优：<strong className="text-amber-300">{c.winner_60d}</strong>
+                    </div>
+                    <p className="mt-1.5 text-[11px] leading-snug text-zinc-500">{c.desc}</p>
+                  </Card>
+                )
+              })}
+            </div>
+
+            <Card className="p-4">
+              <div className="mb-2 text-sm font-medium text-zinc-200">
+                近 120 个交易日 · 5 大市场风格多空累计演化曲线（%）
+              </div>
+              <MultiLineSvgChart
+                data={data.market_style.curve_120d as unknown as Array<Record<string, unknown>>}
+                xKey="date"
+                zeroLine
+                ySuffix="%"
+                yDigits={1}
+                lines={data.market_style.cards.map((c) => ({
+                  key: c.key,
+                  label: c.label,
+                  color: c.color,
+                  width: c.key === 'equity_vs_b0' || c.key === 'mom_vs_rev' ? 2.5 : 1.7,
+                }))}
+              />
+            </Card>
+          </section>
+
+          {/* Section E: B0 vs AR4.7 防守 ETF 13 年同台实算档案 */}
           <section className="space-y-3">
             <div>
-              <SectionTitle title="D. 13 年（2014~2026）跨资产防守 ETF 底座同台实算档案" />
+              <SectionTitle title="E. 13 年（2014~2026）跨资产防守 ETF 底座同台实算档案" />
               <p className="mt-1 text-xs text-zinc-400">
                 基于 14 年东财后复权(fqt=2) 17 只事前无偏 ETF 同口径零泄露测算：证实跨资产防守底座跨越两轮大牛熊零衰变
               </p>
             </div>
             <Card className="overflow-hidden">
               <Table>
-                <TableHeader>
+                <TableHead>
                   <TableRow>
-                    <TableHead>防守底座方案（0%个股）</TableHead>
-                    <TableHead className="text-right">2014~2021 (8年)</TableHead>
-                    <TableHead className="text-right">2022~2026 (5年)</TableHead>
-                    <TableHead className="text-right">13年累计 / 年化</TableHead>
-                    <TableHead className="text-right">13年回撤 / 卡玛</TableHead>
-                    <TableHead>结构结论</TableHead>
+                    <TableHeader>防守底座方案（0%个股）</TableHeader>
+                    <TableHeader className="text-right">2014~2021 (8年)</TableHeader>
+                    <TableHeader className="text-right">2022~2026 (5年)</TableHeader>
+                    <TableHeader className="text-right">13年累计 / 年化</TableHeader>
+                    <TableHeader className="text-right">13年回撤 / 卡玛</TableHeader>
+                    <TableHeader>结构结论</TableHeader>
                   </TableRow>
-                </TableHeader>
+                </TableHead>
                 <TableBody>
                   {data.defense_etf_13y_benchmark.map((d) => (
                     <TableRow key={d.id}>
@@ -1093,19 +1093,19 @@ export default function G3StrategyHealth() {
                         <div className="text-[11px] text-zinc-500">{d.rules}</div>
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        <div className="text-emerald-400">{fmtSigned(d.p14_21_cum_pct, 1)}</div>
+                        <div className={pnlColor(d.p14_21_cum_pct)}>{fmtSigned(d.p14_21_cum_pct, 1)}</div>
                         <div className="text-[11px] text-zinc-400">年化 {fmtSigned(d.p14_21_ann_pct, 1)} · DD {d.p14_21_dd_pct}%</div>
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        <div className="text-emerald-400">{fmtSigned(d.p22_26_cum_pct, 1)}</div>
+                        <div className={pnlColor(d.p22_26_cum_pct)}>{fmtSigned(d.p22_26_cum_pct, 1)}</div>
                         <div className="text-[11px] text-zinc-400">年化 {fmtSigned(d.p22_26_ann_pct, 1)} · DD {d.p22_26_dd_pct}%</div>
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        <div className="font-semibold text-amber-300">{fmtSigned(d.p14_26_cum_pct, 1)}</div>
+                        <div className={`font-semibold ${pnlColor(d.p14_26_cum_pct)}`}>{fmtSigned(d.p14_26_cum_pct, 1)}</div>
                         <div className="text-[11px] text-zinc-400">年化 {fmtSigned(d.p14_26_ann_pct, 1)}</div>
                       </TableCell>
                       <TableCell className="text-right font-mono text-xs">
-                        <div className="text-rose-300">{d.p14_26_dd_pct}%</div>
+                        <div className="text-emerald-400">{d.p14_26_dd_pct}%</div>
                         <div className="text-[11px] text-zinc-400">卡玛 {d.p14_26_calmar.toFixed(2)}</div>
                       </TableCell>
                       <TableCell className="max-w-xs text-xs text-zinc-300">{d.note}</TableCell>
@@ -1153,36 +1153,36 @@ export default function G3StrategyHealth() {
                     <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-xs">
                       <div>
                         <div className="text-[10px] text-zinc-500">60日</div>
-                        <div className="font-semibold text-zinc-100">{fmtSigned(inspectedRow.ret_60d_pct, 1)}</div>
+                        <div className={`font-semibold ${pnlColor(inspectedRow.ret_60d_pct)}`}>{fmtSigned(inspectedRow.ret_60d_pct, 1)}</div>
                       </div>
                       <div>
                         <div className="text-[10px] text-zinc-500">1年</div>
-                        <div className="font-semibold text-zinc-100">{fmtSigned(inspectedRow.ret_1y_pct, 1)}</div>
+                        <div className={`font-semibold ${pnlColor(inspectedRow.ret_1y_pct)}`}>{fmtSigned(inspectedRow.ret_1y_pct, 1)}</div>
                       </div>
                       <div>
                         <div className="text-[10px] text-zinc-500">回撤 / Cal</div>
-                        <div className="text-rose-300">
-                          {inspectedRow.max_dd_1y_pct.toFixed(1)}% / {inspectedRow.calmar_1y?.toFixed(2) ?? '—'}
+                        <div className="text-emerald-400">
+                          {inspectedRow.max_dd_1y_pct.toFixed(1)}% / <span className="text-zinc-200">{inspectedRow.calmar_1y?.toFixed(2) ?? '—'}</span>
                         </div>
                       </div>
                     </div>
                   </div>
-                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
-                    <div className="text-xs font-semibold text-emerald-300">风控外壳（-8%硬止损 + B0泊车）</div>
+                  <div className="rounded-xl border border-sky-500/30 bg-sky-950/20 p-3.5">
+                    <div className="text-xs font-semibold text-sky-300">风控外壳（-8%硬止损 + B0泊车）</div>
                     <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-xs">
                       <div>
                         <div className="text-[10px] text-zinc-400">60日</div>
-                        <div className="font-semibold text-emerald-200">{fmtSigned(inspectedRow.shielded_ret_60d_pct, 1)}</div>
+                        <div className={`font-semibold ${pnlColor(inspectedRow.shielded_ret_60d_pct)}`}>{fmtSigned(inspectedRow.shielded_ret_60d_pct, 1)}</div>
                       </div>
                       <div>
                         <div className="text-[10px] text-zinc-400">1年</div>
-                        <div className="font-semibold text-emerald-200">{fmtSigned(inspectedRow.shielded_ret_1y_pct, 1)}</div>
+                        <div className={`font-semibold ${pnlColor(inspectedRow.shielded_ret_1y_pct)}`}>{fmtSigned(inspectedRow.shielded_ret_1y_pct, 1)}</div>
                       </div>
                       <div>
                         <div className="text-[10px] text-zinc-400">回撤 / Cal</div>
-                        <div className="text-amber-200">
+                        <div className="text-emerald-400">
                           {inspectedRow.shielded_max_dd_1y_pct?.toFixed(1) ?? '—'}% /{' '}
-                          {inspectedRow.shielded_calmar_1y?.toFixed(2) ?? '—'}
+                          <span className="text-amber-200">{inspectedRow.shielded_calmar_1y?.toFixed(2) ?? '—'}</span>
                         </div>
                       </div>
                     </div>
@@ -1209,19 +1209,19 @@ export default function G3StrategyHealth() {
                               <div className="mt-1.5 space-y-1 font-mono text-[11px] text-zinc-400">
                                 <div>
                                   年收益：{s.base_ret_1y_pct}% → <strong className="text-zinc-100">{s.blend_ret_1y_pct}%</strong>{' '}
-                                  <span className={s.delta_ret_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                  <span className={pnlColor(s.delta_ret_pct)}>
                                     ({fmtSigned(s.delta_ret_pct)})
                                   </span>
                                 </div>
                                 <div>
                                   最大回撤：{s.base_max_dd_1y_pct}% → <strong className="text-zinc-100">{s.blend_max_dd_1y_pct}%</strong>{' '}
-                                  <span className={s.delta_dd_pct <= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                  <span className={s.delta_dd_pct <= 0 ? 'text-sky-400' : 'text-amber-400'}>
                                     ({fmtSigned(s.delta_dd_pct)})
                                   </span>
                                 </div>
                                 <div>
                                   Calmar：{s.base_calmar_1y} → <strong className="text-zinc-100">{s.blend_calmar_1y}</strong>{' '}
-                                  <span className={s.delta_calmar >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                  <span className={pnlColor(s.delta_calmar)}>
                                     ({fmtSigned(s.delta_calmar, 2, '')})
                                   </span>
                                 </div>
@@ -1273,7 +1273,7 @@ export default function G3StrategyHealth() {
                             <div
                               key={mr.month}
                               className={`rounded-lg px-2.5 py-1.5 font-mono text-xs ${
-                                v >= 0 ? 'bg-emerald-950/50 text-emerald-300' : 'bg-rose-950/40 text-rose-300'
+                                v >= 0 ? 'bg-rose-950/50 text-rose-300' : 'bg-emerald-950/40 text-emerald-300'
                               }`}
                             >
                               <div className="text-[10px] text-zinc-400">{mr.month}</div>
