@@ -163,10 +163,12 @@ export default function G3StrategyHealth() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [riskMode, setRiskMode] = useState<'raw' | 'shielded'>('raw')
   const [chartView, setChartView] = useState<string>('top4')
   const [tableFilter, setTableFilter] = useState<string>('all')
   const [sortBy, setSortBy] = useState<string>('ret_60d_pct')
   const [pinnedKeys, setPinnedKeys] = useState<string[]>([])
+  const [inspectId, setInspectId] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -203,13 +205,29 @@ export default function G3StrategyHealth() {
     setPinnedKeys((prev) => (prev.includes(ck) ? prev.filter((k) => k !== ck) : [...prev, ck]))
   }, [])
 
+  const getMetric = useCallback(
+    (r: NonNullable<G3StrategyHealthReport['shadow_bench']>['rows'][number]) => {
+      const sh = riskMode === 'shielded' && r.role === 'bench'
+      return {
+        ret20: sh ? r.shielded_ret_20d_pct : r.ret_20d_pct,
+        ret60: sh ? r.shielded_ret_60d_pct : r.ret_60d_pct,
+        ret120: sh ? r.shielded_ret_120d_pct : r.ret_120d_pct,
+        ret1y: sh ? (r.shielded_ret_1y_pct ?? r.ret_1y_pct) : r.ret_1y_pct,
+        maxDd1y: sh ? (r.shielded_max_dd_1y_pct ?? r.max_dd_1y_pct) : r.max_dd_1y_pct,
+        calmar1y: sh ? r.shielded_calmar_1y : r.calmar_1y,
+        excB0_60: sh ? r.shielded_excess_vs_b0_60d_pct : r.excess_vs_b0_60d_pct,
+      }
+    },
+    [riskMode],
+  )
+
   const chartLines = useMemo<LineDef[]>(() => {
     const rows = data?.shadow_bench?.rows || []
     if (rows.length === 0) return []
     const baseKeys = new Set(['ar47', 'b0'])
     const benchRows = rows
       .filter((r) => r.role === 'bench')
-      .sort((a, b) => (b.ret_60d_pct ?? -999) - (a.ret_60d_pct ?? -999))
+      .sort((a, b) => (getMetric(b).ret60 ?? -999) - (getMetric(a).ret60 ?? -999))
     const selectedKeys = new Set<string>(baseKeys)
 
     if (chartView === 'top4') {
@@ -247,7 +265,7 @@ export default function G3StrategyHealth() {
     }
 
     return rows.filter((r) => selectedKeys.has(r.curve_key || r.id)).map(toLine)
-  }, [data, chartView, pinnedKeys])
+  }, [data, chartView, pinnedKeys, getMetric])
 
   const filteredRows = useMemo(() => {
     const rows = data?.shadow_bench?.rows || []
@@ -262,17 +280,29 @@ export default function G3StrategyHealth() {
 
     const numVal = (v?: number | null, fallback = -9999) => (v != null && Number.isFinite(v) ? v : fallback)
     benchRows = [...benchRows].sort((a, b) => {
-      if (sortBy === 'ret_20d_pct') return numVal(b.ret_20d_pct) - numVal(a.ret_20d_pct)
-      if (sortBy === 'ret_1y_pct') return numVal(b.ret_1y_pct) - numVal(a.ret_1y_pct)
-      if (sortBy === 'calmar_1y') return numVal(b.calmar_1y) - numVal(a.calmar_1y)
-      if (sortBy === 'excess_vs_b0_60d_pct') return numVal(b.excess_vs_b0_60d_pct) - numVal(a.excess_vs_b0_60d_pct)
-      if (sortBy === 'max_dd_1y_pct') return numVal(a.max_dd_1y_pct, 9999) - numVal(b.max_dd_1y_pct, 9999)
+      const ma = getMetric(a)
+      const mb = getMetric(b)
+      if (sortBy === 'ret_20d_pct') return numVal(mb.ret20) - numVal(ma.ret20)
+      if (sortBy === 'ret_1y_pct') return numVal(mb.ret1y) - numVal(ma.ret1y)
+      if (sortBy === 'calmar_1y') return numVal(mb.calmar1y) - numVal(ma.calmar1y)
+      if (sortBy === 'excess_vs_b0_60d_pct') return numVal(mb.excB0_60) - numVal(ma.excB0_60)
+      if (sortBy === 'max_dd_1y_pct') return numVal(ma.maxDd1y, 9999) - numVal(mb.maxDd1y, 9999)
       if (sortBy === 'corr_with_ar48') return numVal(a.corr_with_ar48, 9999) - numVal(b.corr_with_ar48, 9999)
-      return numVal(b.ret_60d_pct) - numVal(a.ret_60d_pct)
+      return numVal(mb.ret60) - numVal(ma.ret60)
     })
 
     return tableFilter === 'all' ? [...baseRows, ...benchRows] : benchRows
-  }, [data, tableFilter, sortBy])
+  }, [data, tableFilter, sortBy, getMetric])
+
+  const inspectedRow = useMemo(() => {
+    if (!inspectId || !data?.shadow_bench?.rows) return null
+    return data.shadow_bench.rows.find((r) => r.id === inspectId) || null
+  }, [data, inspectId])
+
+  const inspectedDiag = useMemo(() => {
+    if (!inspectId || !data?.shadow_bench?.diagnostics) return null
+    return data.shadow_bench.diagnostics[inspectId] || null
+  }, [data, inspectId])
 
   const verdictTone = data?.verdict.tone || 'zinc'
   const verdictBg =
@@ -287,17 +317,39 @@ export default function G3StrategyHealth() {
   return (
     <div className="space-y-6 pb-10">
       <PageHeader
-        title="市场风格显微镜 · 策略生命体征心电图"
-        subtitle="实时量化监测当下市场赚钱方式、现役 AR4.8 是否发生跨周期 Alpha 衰变，并同步记账正交模拟替补席（零干扰实盘）"
+        title="市场风格导航仪 · 策略孵化手术台"
+        subtitle="以 12 路公平撮合战法为雷达：识别当前战场体制、指引未来 5~15 日短期方向，并通过风控外壳与 80/20 混搭检验筛选下一代挣钱腿"
         actions={
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex rounded-lg border border-zinc-700 bg-zinc-900 p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setRiskMode('raw')}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  riskMode === 'raw' ? 'bg-zinc-700 text-zinc-100' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                裸跑口径
+              </button>
+              <button
+                type="button"
+                onClick={() => setRiskMode('shielded')}
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
+                  riskMode === 'shielded'
+                    ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                风控外壳 (-8%止损 + B0泊车)
+              </button>
+            </div>
             {data && (
               <span className="text-xs text-zinc-400">
-                数据截至 <strong className="text-zinc-200">{data.latest_trade_date}</strong> · 耗时 {data.elapsed_sec}s
+                截至 <strong className="text-zinc-200">{data.latest_trade_date}</strong> · {data.elapsed_sec}s
               </span>
             )}
             <Button onClick={onRefresh} disabled={refreshing || loading} color="amber">
-              {refreshing ? '重算中...' : '实时刷新体检'}
+              {refreshing ? '重算中...' : '实时刷新'}
             </Button>
           </div>
         }
@@ -309,30 +361,231 @@ export default function G3StrategyHealth() {
 
       {loading && !data ? (
         <Card className="p-10 text-center text-sm text-zinc-400">
-          正在从 ClickHouse 计算全市场风格多空、滚动 40 日 RankIC 与模拟替补席净值（首次计算约 5~10 秒）...
+          正在从 ClickHouse 计算全市场 12 路公平撮合战法、体制热力矩阵与 AR4.8 生命体征...
         </Card>
       ) : data ? (
         <>
-          {/* 总闸门裁决横幅 */}
-          <div className={`rounded-2xl border p-5 ${verdictBg}`}>
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <Badge color={lightBadgeColor(verdictTone)}>{data.verdict.status}</Badge>
-                <h2 className="text-base font-semibold text-zinc-100">{data.verdict.label}</h2>
-              </div>
-              <div className="flex items-center gap-2 text-xs text-zinc-300">
-                <span>红灯: <strong className="text-rose-400">{data.verdict.red_count}</strong></span>
-                <span>·</span>
-                <span>黄灯: <strong className="text-amber-300">{data.verdict.yellow_count}</strong></span>
-                <span>·</span>
-                <span>
-                  AR4.8 风格契合度: <strong className="text-sky-300">{data.market_style.ar47_style_fit_score} / 100</strong>
+          {/* 模块 1: 首屏【今日战场天气与短期方向导航卡】 */}
+          <section className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            <div className={`rounded-2xl border p-5 xl:col-span-6 ${verdictBg}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge color={lightBadgeColor(verdictTone)}>{data.verdict.status}</Badge>
+                  {data.action_brief && (
+                    <Badge color="sky">
+                      {data.action_brief.current_regime_label}
+                      {data.action_brief.latest_breadth_pct != null ? ` · 宽度 ${data.action_brief.latest_breadth_pct}%` : ''}
+                    </Badge>
+                  )}
+                </div>
+                <span className="text-xs text-zinc-300">
+                  契合度 <strong className="text-sky-300">{data.market_style.ar47_style_fit_score}/100</strong> · 红{' '}
+                  <strong className="text-rose-400">{data.verdict.red_count}</strong> / 黄{' '}
+                  <strong className="text-amber-300">{data.verdict.yellow_count}</strong>
                 </span>
               </div>
+              <h2 className="mt-2.5 text-base font-semibold text-zinc-100">{data.verdict.label}</h2>
+              {data.action_brief && (
+                <>
+                  <p className="mt-2 text-xs leading-relaxed text-zinc-300">{data.action_brief.market_script}</p>
+                  <div className="mt-3 rounded-xl border border-zinc-700/70 bg-zinc-950/50 p-3">
+                    <div className="text-[11px] font-semibold uppercase tracking-wide text-amber-300">
+                      AR4.8 现役执行指令（防逆风手痒 / 防踏空乱切）
+                    </div>
+                    <p className="mt-1 text-xs leading-relaxed text-zinc-100">{data.action_brief.ar48_guidance}</p>
+                  </div>
+                </>
+              )}
             </div>
-            <p className="mt-2 text-sm leading-relaxed text-zinc-200">{data.verdict.action}</p>
-            <p className="mt-1.5 text-xs text-zinc-400">{data.market_style.summary}</p>
-          </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3 xl:col-span-6">
+              {/* 短期方向领跑 Top 2 */}
+              <Card className="p-4">
+                <div className="text-[11px] font-semibold text-emerald-300">短期方向雷达 · 领跑战法</div>
+                <div className="mt-2 space-y-2.5">
+                  {(data.action_brief?.short_term_leaders || []).map((ld) => (
+                    <button
+                      key={ld.id}
+                      type="button"
+                      onClick={() => setInspectId(ld.id)}
+                      className="w-full rounded-lg border border-zinc-800 bg-zinc-900/70 p-2 text-left transition hover:border-amber-500/40"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="truncate text-xs font-medium text-zinc-100">{ld.name}</span>
+                        <span className="shrink-0 font-mono text-xs font-semibold text-emerald-400">
+                          20d {fmtSigned(ld.ret_20d_pct, 1)}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-zinc-400">
+                        5d {fmtSigned(ld.ret_5d_pct, 1)} · 60d {fmtSigned(ld.ret_60d_pct, 1)}
+                      </div>
+                      <div className="mt-1 text-[10px] leading-snug text-zinc-500">{ld.crowding_note}</div>
+                    </button>
+                  ))}
+                </div>
+              </Card>
+
+              {/* 主升进攻前瞻温度计 */}
+              <Card className="p-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-sky-300">主升进攻前瞻温度</span>
+                  {data.action_brief?.breakout_precursor && (
+                    <Badge
+                      color={
+                        data.action_brief.breakout_precursor.status === 'warming'
+                          ? 'emerald'
+                          : data.action_brief.breakout_precursor.status === 'cold'
+                            ? 'zinc'
+                            : 'amber'
+                      }
+                    >
+                      {data.action_brief.breakout_precursor.status === 'warming'
+                        ? '回暖'
+                        : data.action_brief.breakout_precursor.status === 'cold'
+                          ? '偏冷'
+                          : '拉锯'}
+                    </Badge>
+                  )}
+                </div>
+                {data.action_brief?.breakout_precursor ? (
+                  <>
+                    <div className="mt-2 flex items-baseline gap-2">
+                      <span className="text-2xl font-bold text-zinc-100">
+                        {data.action_brief.breakout_precursor.recent_5d_avg.toFixed(0)}
+                      </span>
+                      <span className="text-xs text-zinc-400">
+                        家/日（20日均 {data.action_brief.breakout_precursor.avg_20d.toFixed(0)}）
+                      </span>
+                    </div>
+                    <p className="mt-2 text-[11px] leading-relaxed text-zinc-400">
+                      {data.action_brief.breakout_precursor.note}
+                    </p>
+                  </>
+                ) : null}
+              </Card>
+
+              {/* 短线情绪去伪对照 */}
+              <Card className="p-4">
+                <div className="text-[11px] font-semibold text-rose-300">短线情绪去伪对照</div>
+                {data.action_brief?.relay_reality_check ? (
+                  <>
+                    <div className="mt-2 grid grid-cols-2 gap-2 text-xs">
+                      <div className="rounded bg-zinc-900 p-2">
+                        <div className="text-[10px] text-zinc-500">理论情绪60d</div>
+                        <div className="font-mono font-bold text-purple-300">
+                          {fmtSigned(data.action_brief.relay_reality_check.theoretical_60d_pct, 1)}
+                        </div>
+                      </div>
+                      <div className="rounded bg-zinc-900 p-2">
+                        <div className="text-[10px] text-zinc-500">可成交首板60d</div>
+                        <div
+                          className={`font-mono font-bold ${
+                            data.action_brief.relay_reality_check.executable_60d_pct >= 0
+                              ? 'text-emerald-400'
+                              : 'text-rose-400'
+                          }`}
+                        >
+                          {fmtSigned(data.action_brief.relay_reality_check.executable_60d_pct, 1)}
+                        </div>
+                      </div>
+                    </div>
+                    <p className="mt-2 text-[11px] leading-relaxed text-zinc-400">
+                      {data.action_brief.relay_reality_check.note}
+                    </p>
+                  </>
+                ) : null}
+              </Card>
+            </div>
+          </section>
+
+          {/* 模块 2: 12 路战法 × 4 大市场体制胜率热力矩阵 */}
+          {data.regime_matrix && (
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div>
+                  <SectionTitle title="A. 12 路战法 × 4 大市场体制热力矩阵（识别专精天气）" />
+                  <p className="mt-1 text-xs text-zinc-400">
+                    将近 {data.regime_matrix.window_days} 个交易日按大盘真实状态切片：点击任意战法行即可打开「80/20 混搭 AR4.8 与今日信号解剖抽屉」
+                    {riskMode === 'shielded' ? '（当前展示：风控外壳 -8%止损 + B0 泊车）' : '（当前展示：裸跑口径）'}
+                  </p>
+                </div>
+              </div>
+              <Card className="overflow-x-auto">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>战法 / 维度</TableHead>
+                      {data.regime_matrix.regimes.map((rg) => (
+                        <TableHead key={rg.key} className="text-center">
+                          <div>{rg.label}</div>
+                          <div className="text-[10px] font-normal text-zinc-500">{rg.days} 天</div>
+                        </TableHead>
+                      ))}
+                      <TableHead className="text-center">最佳天气</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.regime_matrix.rows.map((row) => {
+                      const canInspect = row.role === 'bench'
+                      return (
+                        <TableRow
+                          key={row.id}
+                          onClick={canInspect ? () => setInspectId(row.id) : undefined}
+                          className={canInspect ? 'cursor-pointer transition hover:bg-zinc-800/40' : ''}
+                        >
+                          <TableCell>
+                            <div className="flex items-center gap-2">
+                              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: row.color }} />
+                              <span className="text-xs font-medium text-zinc-100">{row.name}</span>
+                            </div>
+                            <div className="text-[10px] text-zinc-500">{row.category_label}</div>
+                          </TableCell>
+                          {data.regime_matrix!.regimes.map((rg) => {
+                            const cell = row.cells[rg.key]
+                            const val =
+                              riskMode === 'shielded' && row.role === 'bench'
+                                ? cell?.shielded_cum_ret_pct
+                                : cell?.cum_ret_pct
+                            const win =
+                              riskMode === 'shielded' && row.role === 'bench'
+                                ? cell?.shielded_win_rate_pct
+                                : cell?.win_rate_pct
+                            const dd =
+                              riskMode === 'shielded' && row.role === 'bench'
+                                ? cell?.shielded_max_dd_pct
+                                : cell?.max_dd_pct
+                            const toneCls =
+                              val == null
+                                ? 'bg-zinc-900/40 text-zinc-500'
+                                : val >= 8
+                                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/30'
+                                  : val > 0
+                                    ? 'bg-emerald-950/50 text-emerald-400'
+                                    : val <= -10
+                                      ? 'bg-rose-500/20 text-rose-300 ring-1 ring-rose-500/30'
+                                      : 'bg-rose-950/40 text-rose-400'
+                            return (
+                              <TableCell key={rg.key} className="text-center">
+                                <div className={`mx-auto inline-block min-w-[92px] rounded-lg px-2 py-1 font-mono text-xs ${toneCls}`}>
+                                  <div className="font-semibold">{fmtSigned(val, 1)}</div>
+                                  <div className="text-[10px] opacity-80">
+                                    胜 {win != null ? `${win.toFixed(0)}%` : '—'} · DD {dd != null ? `${dd.toFixed(0)}%` : '—'}
+                                  </div>
+                                </div>
+                              </TableCell>
+                            )
+                          })}
+                          <TableCell className="text-center">
+                            <Badge color="zinc">{row.best_regime_label}</Badge>
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </Card>
+            </section>
+          )}
 
           {/* Section B: 策略生命体征心电图（4大硬核监控指标） */}
           <section className="space-y-4">
@@ -606,18 +859,27 @@ export default function G3StrategyHealth() {
                     </button>
                   ))}
                 </div>
-                {pinnedKeys.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setPinnedKeys([])}
-                    className="rounded bg-zinc-800 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-700"
-                  >
-                    清空叠加 ({pinnedKeys.length})
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  <span className="rounded bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+                    {riskMode === 'shielded' ? '曲线口径：-8%止损 + B0 泊车' : '曲线口径：裸跑（无止损/现金0%）'}
+                  </span>
+                  {pinnedKeys.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setPinnedKeys([])}
+                      className="rounded bg-zinc-800 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-700"
+                    >
+                      清空叠加 ({pinnedKeys.length})
+                    </button>
+                  )}
+                </div>
               </div>
               <MultiLineSvgChart
-                data={data.shadow_bench.curve_120d as unknown as Array<Record<string, unknown>>}
+                data={
+                  ((riskMode === 'shielded' && data.shadow_bench.curve_120d_shielded?.length
+                    ? data.shadow_bench.curve_120d_shielded
+                    : data.shadow_bench.curve_120d) as unknown) as Array<Record<string, unknown>>
+                }
                 xKey="date"
                 height={280}
                 yDigits={2}
@@ -689,6 +951,7 @@ export default function G3StrategyHealth() {
                     const ck = r.curve_key || r.id
                     const isPinned = pinnedKeys.includes(ck)
                     const lowCorr = r.role === 'bench' && r.corr_with_ar48 != null && r.corr_with_ar48 < 0.35
+                    const m = getMetric(r)
                     return (
                       <TableRow key={r.id}>
                         <TableCell>
@@ -712,21 +975,24 @@ export default function G3StrategyHealth() {
                         </TableCell>
                         <TableCell className="text-xs text-zinc-300">
                           <span className="rounded bg-zinc-800/80 px-2 py-0.5 text-[11px]">{r.category_label || r.role}</span>
+                          {r.best_regime_label && r.role === 'bench' && (
+                            <div className="mt-1 text-[10px] text-zinc-500">最适：{r.best_regime_label}</div>
+                          )}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs">{fmtSigned(r.ret_20d_pct)}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{fmtSigned(r.ret_60d_pct)}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{fmtSigned(r.ret_120d_pct)}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">{fmtSigned(m.ret20)}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">{fmtSigned(m.ret60)}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">{fmtSigned(m.ret120)}</TableCell>
                         <TableCell className="text-right font-mono text-xs">
-                          <div className="font-semibold">{fmtSigned(r.ret_1y_pct)}</div>
-                          {r.calmar_1y != null && <div className="text-[10px] text-zinc-500">Calmar {r.calmar_1y.toFixed(2)}</div>}
+                          <div className="font-semibold">{fmtSigned(m.ret1y)}</div>
+                          {m.calmar1y != null && <div className="text-[10px] text-zinc-500">Calmar {m.calmar1y.toFixed(2)}</div>}
                         </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-rose-300">{r.max_dd_1y_pct.toFixed(1)}%</TableCell>
+                        <TableCell className="text-right font-mono text-xs text-rose-300">{m.maxDd1y.toFixed(1)}%</TableCell>
                         <TableCell
                           className={`text-right font-mono text-xs font-semibold ${
-                            (r.excess_vs_b0_60d_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            (m.excB0_60 ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
                           }`}
                         >
-                          {fmtSigned(r.excess_vs_b0_60d_pct)}
+                          {fmtSigned(m.excB0_60)}
                         </TableCell>
                         <TableCell className="text-right font-mono text-xs">
                           {r.corr_with_ar48 != null ? (
@@ -742,7 +1008,9 @@ export default function G3StrategyHealth() {
                           {r.avg_turnover_daily_pct != null ? (
                             <div>
                               <div>{r.avg_turnover_daily_pct.toFixed(1)}%</div>
-                              <div className="text-[10px] text-zinc-500">仓 {r.active_days_pct?.toFixed(0) ?? '—'}%</div>
+                              <div className="text-[10px] text-zinc-500">
+                                仓 {r.active_days_pct?.toFixed(0) ?? '—'}% · 今 {r.signal_count_latest ?? '—'}只
+                              </div>
                             </div>
                           ) : (
                             '—'
@@ -766,17 +1034,26 @@ export default function G3StrategyHealth() {
                               <Badge color="zinc">大盘参照</Badge>
                             )}
                             {r.role === 'bench' && (
-                              <button
-                                type="button"
-                                onClick={() => togglePinCurve(ck)}
-                                className={`rounded px-1.5 py-0.5 text-[10px] transition ${
-                                  isPinned
-                                    ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
-                                    : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-200'
-                                }`}
-                              >
-                                {isPinned ? '✓ 已叠加' : '+ 叠加对比'}
-                              </button>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => togglePinCurve(ck)}
+                                  className={`rounded px-1.5 py-0.5 text-[10px] transition ${
+                                    isPinned
+                                      ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                                      : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-200'
+                                  }`}
+                                >
+                                  {isPinned ? '✓ 已叠加' : '+ 叠加'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setInspectId(r.id)}
+                                  className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300 ring-1 ring-sky-500/30 transition hover:bg-sky-500/25"
+                                >
+                                  解剖
+                                </button>
+                              </div>
                             )}
                           </div>
                         </TableCell>
@@ -838,6 +1115,228 @@ export default function G3StrategyHealth() {
               </Table>
             </Card>
           </section>
+          {/* 单战法右侧滑出「深度解剖抽屉」 */}
+          {inspectedRow && (
+            <div className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs" onClick={() => setInspectId(null)}>
+              <div
+                className="h-full w-full max-w-2xl overflow-y-auto border-l border-zinc-800 bg-zinc-950 p-6 shadow-2xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-start justify-between gap-4 border-b border-zinc-800 pb-4">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      {inspectedRow.color && (
+                        <span className="h-3 w-3 rounded-full" style={{ backgroundColor: inspectedRow.color }} />
+                      )}
+                      <h3 className="text-lg font-bold text-zinc-100">{inspectedRow.name}</h3>
+                    </div>
+                    <p className="mt-1 text-xs text-zinc-400">{inspectedRow.desc}</p>
+                    <div className="mt-2 flex flex-wrap gap-1.5 text-[11px]">
+                      <Badge color="zinc">{inspectedRow.category_label}</Badge>
+                      {inspectedRow.best_regime_label && <Badge color="sky">最佳天气：{inspectedRow.best_regime_label}</Badge>}
+                      {inspectedRow.exec_model && <Badge color="zinc">{inspectedRow.exec_model}</Badge>}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectId(null)}
+                    className="rounded-lg border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+                  >
+                    关闭
+                  </button>
+                </div>
+
+                {/* 1. 裸跑 vs 风控外壳双栏对比 */}
+                <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5">
+                    <div className="text-xs font-semibold text-zinc-300">裸跑口径（无止损 · 现金0%）</div>
+                    <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-xs">
+                      <div>
+                        <div className="text-[10px] text-zinc-500">60日</div>
+                        <div className="font-semibold text-zinc-100">{fmtSigned(inspectedRow.ret_60d_pct, 1)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-zinc-500">1年</div>
+                        <div className="font-semibold text-zinc-100">{fmtSigned(inspectedRow.ret_1y_pct, 1)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-zinc-500">回撤 / Cal</div>
+                        <div className="text-rose-300">
+                          {inspectedRow.max_dd_1y_pct.toFixed(1)}% / {inspectedRow.calmar_1y?.toFixed(2) ?? '—'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3.5">
+                    <div className="text-xs font-semibold text-emerald-300">风控外壳（-8%硬止损 + B0泊车）</div>
+                    <div className="mt-2 grid grid-cols-3 gap-2 font-mono text-xs">
+                      <div>
+                        <div className="text-[10px] text-zinc-400">60日</div>
+                        <div className="font-semibold text-emerald-200">{fmtSigned(inspectedRow.shielded_ret_60d_pct, 1)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-zinc-400">1年</div>
+                        <div className="font-semibold text-emerald-200">{fmtSigned(inspectedRow.shielded_ret_1y_pct, 1)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-zinc-400">回撤 / Cal</div>
+                        <div className="text-amber-200">
+                          {inspectedRow.shielded_max_dd_1y_pct?.toFixed(1) ?? '—'}% /{' '}
+                          {inspectedRow.shielded_calmar_1y?.toFixed(2) ?? '—'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 2. 80/20 混搭 AR4.8 边际贡献 */}
+                {inspectedDiag && (
+                  <>
+                    <div className="mt-5 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+                      <div className="text-xs font-semibold text-amber-300">
+                        80% AR4.8 + 20% 本战法 · 混搭边际贡献测算（1年同窗）
+                      </div>
+                      <div className="mt-2.5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        {[
+                          { label: '混搭裸跑版', st: inspectedDiag.blend_with_ar48_raw },
+                          { label: '混搭风控外壳版', st: inspectedDiag.blend_with_ar48_shielded },
+                        ].map((blk) => {
+                          const s = blk.st && 'blend_ret_1y_pct' in blk.st ? blk.st : null
+                          if (!s) return null
+                          return (
+                            <div key={blk.label} className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3 text-xs">
+                              <div className="font-medium text-zinc-200">{blk.label}</div>
+                              <div className="mt-1.5 space-y-1 font-mono text-[11px] text-zinc-400">
+                                <div>
+                                  年收益：{s.base_ret_1y_pct}% → <strong className="text-zinc-100">{s.blend_ret_1y_pct}%</strong>{' '}
+                                  <span className={s.delta_ret_pct >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                    ({fmtSigned(s.delta_ret_pct)})
+                                  </span>
+                                </div>
+                                <div>
+                                  最大回撤：{s.base_max_dd_1y_pct}% → <strong className="text-zinc-100">{s.blend_max_dd_1y_pct}%</strong>{' '}
+                                  <span className={s.delta_dd_pct <= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                    ({fmtSigned(s.delta_dd_pct)})
+                                  </span>
+                                </div>
+                                <div>
+                                  Calmar：{s.base_calmar_1y} → <strong className="text-zinc-100">{s.blend_calmar_1y}</strong>{' '}
+                                  <span className={s.delta_calmar >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                                    ({fmtSigned(s.delta_calmar, 2, '')})
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 3. 近 60 日信号家数拥挤度 */}
+                    <div className="mt-5 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-semibold text-sky-300">近 60 日全市场信号家数（拥挤度雷达）</span>
+                        <span className="text-[11px] text-zinc-400">
+                          今日 {inspectedDiag.crowding.latest_count} 只 · 20日均 {inspectedDiag.crowding.avg_20d} 只
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-zinc-300">{inspectedDiag.crowding.note}</p>
+                      {inspectedDiag.crowding.series_60d.length > 0 && (
+                        <div className="mt-3 flex h-16 items-end gap-0.5 rounded bg-zinc-950/70 p-2">
+                          {(() => {
+                            const maxC = Math.max(1, ...inspectedDiag.crowding.series_60d.map((p) => p.count))
+                            return inspectedDiag.crowding.series_60d.map((pt) => {
+                              const hPct = Math.max(4, Math.round((pt.count / maxC) * 100))
+                              return (
+                                <div
+                                  key={pt.date}
+                                  title={`${pt.date}: ${pt.count} 只`}
+                                  className="flex-1 rounded-t bg-sky-400/70 hover:bg-amber-400"
+                                  style={{ height: `${hPct}%` }}
+                                />
+                              )
+                            })
+                          })()}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* 4. 近 12 个月逐月收益 */}
+                    <div className="mt-5 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+                      <div className="text-xs font-semibold text-zinc-200">
+                        近 12 个月逐月收益分布（{riskMode === 'shielded' ? '风控外壳' : '裸跑'}）
+                      </div>
+                      <div className="mt-2.5 grid grid-cols-3 gap-2 sm:grid-cols-4">
+                        {inspectedDiag.monthly_returns.map((mr) => {
+                          const v = riskMode === 'shielded' ? mr.shielded_ret_pct : mr.ret_pct
+                          return (
+                            <div
+                              key={mr.month}
+                              className={`rounded-lg px-2.5 py-1.5 font-mono text-xs ${
+                                v >= 0 ? 'bg-emerald-950/50 text-emerald-300' : 'bg-rose-950/40 text-rose-300'
+                              }`}
+                            >
+                              <div className="text-[10px] text-zinc-400">{mr.month}</div>
+                              <div className="font-semibold">{fmtSigned(v, 1)}</div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+
+                    {/* 5. 今日最新信号股（带 AI 排雷灯） */}
+                    <div className="mt-5 rounded-xl border border-zinc-800 bg-zinc-900/50 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-zinc-200">今日最新入选信号（附 AI 排雷灯）</span>
+                        <span className="text-[10px] text-zinc-500">仅作策略研究观察 · 实盘下单唯一入口为 /g3/desk</span>
+                      </div>
+                      {inspectedDiag.latest_signals_screened.length === 0 ? (
+                        <div className="mt-2 text-xs text-zinc-500">今日无符合条件标的（信号触发为 0，处于空仓等待期）。</div>
+                      ) : (
+                        <div className="mt-2.5 space-y-1.5">
+                          {inspectedDiag.latest_signals_screened.map((sg) => {
+                            const badgeColor =
+                              sg.ai_risk_light === 'red' || sg.ai_hard_blocked
+                                ? 'rose'
+                                : sg.ai_risk_light === 'yellow'
+                                  ? 'amber'
+                                  : sg.ai_risk_light === 'green'
+                                    ? 'emerald'
+                                    : 'zinc'
+                            return (
+                              <div
+                                key={sg.ts_code}
+                                className="flex items-center justify-between gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 text-xs"
+                              >
+                                <div className="flex items-center gap-2">
+                                  <span className="font-mono text-zinc-300">{sg.code}</span>
+                                  <span className="font-medium text-zinc-100">{sg.name}</span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <span className="max-w-[220px] truncate text-[10px] text-zinc-400">{sg.ai_reason}</span>
+                                  <Badge color={badgeColor}>
+                                    {sg.ai_hard_blocked
+                                      ? '禁买'
+                                      : sg.ai_risk_light === 'green'
+                                        ? '绿灯'
+                                        : sg.ai_risk_light === 'yellow'
+                                          ? '黄灯'
+                                          : sg.ai_risk_light === 'red'
+                                            ? '红灯'
+                                            : '未排雷'}
+                                  </Badge>
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </>
       ) : null}
     </div>

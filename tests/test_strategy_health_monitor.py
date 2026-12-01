@@ -8,9 +8,12 @@ import pytest
 
 from services.mining.strategy_health_monitor import (
     SHADOW_STRATEGY_SPECS,
+    _compute_ar48_blend_stats,
+    _compute_regime_matrix,
     _simulate_etf_defense_series,
     compute_rolling_pf_stats,
     evaluate_overall_health_verdict,
+    select_shadow_candidates_with_count,
     simulate_shadow_strategy_series,
 )
 
@@ -166,3 +169,74 @@ def test_simulate_shadow_strategy_keeps_cash_when_no_signal() -> None:
     res = simulate_shadow_strategy_series(by_dt, ["2026-11-01", "2026-11-02", "2026-11-03"], spec)
     assert float(res["nav"].iloc[-1]) == pytest.approx(1.0, abs=1e-12)
     assert res["active_days_pct"] == 0.0
+
+
+def test_simulate_shielded_stop_loss_and_b0_idle_parking() -> None:
+    # 构造 3 日数据：rebal_every=3（仅第1天调仓买入），1/8 仓位(0.125)买入 000001.SZ，
+    # 首日 o2c = -0.10 触发 <= -8% 止损线，次日开盘强制止损（扣卖出费0.0015*0.125），
+    # 其余 7/8 闲置仓位泊入 B0 日收益 (+0.02/天)；次日止损后全仓泊入 B0
+    spec = next(s for s in SHADOW_STRATEGY_SPECS if s["id"] == "bench_oversold_bounce")
+    d1 = _make_shadow_day_df([
+        {"code": "000001.SZ", "name": "跌停飞刀", "ma20_bias": -0.15, "ret_5d": -0.10, "vol_ratio_5_20": 0.8, "r1": -0.02, "fwd_1d": -0.10, "fwd_o2c_1d": -0.10},
+    ])
+    d2 = _make_shadow_day_df([
+        {"code": "000001.SZ", "name": "跌停飞刀", "ma20_bias": -0.25, "ret_5d": -0.20, "vol_ratio_5_20": 0.8, "r1": -0.02, "fwd_1d": -0.05, "fwd_o2c_1d": -0.05},
+    ])
+    d3 = d2.copy()
+
+    codes_matched, total_cnt = select_shadow_candidates_with_count("bench_oversold_bounce", d1)
+    assert codes_matched == ["000001.SZ"]
+    assert total_cnt == 1
+
+    idle_r = {"2026-11-02": 0.02, "2026-11-03": 0.02}
+    res = simulate_shadow_strategy_series(
+        {"2026-11-01": d1, "2026-11-02": d2, "2026-11-03": d3},
+        ["2026-11-01", "2026-11-02", "2026-11-03"],
+        spec,
+        stop_loss_pct=-0.08,
+        idle_daily_rets=idle_r,
+    )
+    rets = res["daily_rets"]
+    # Day 2: 0.125 * (-0.10) + 0.875 * 0.02 - 0.125 * 0.0010 = 0.004875
+    assert rets.iloc[1] == pytest.approx(0.125 * (-0.10) + 0.875 * 0.02 - 0.125 * 0.0010, abs=1e-9)
+    # Day 3: 000001.SZ 在 Day 3 开盘止损卖出（不吃 fwd_1d=-0.05），全仓 1.0 吃 B0(+0.02)，扣卖出费 0.125*0.0015
+    assert rets.iloc[2] == pytest.approx(1.0 * 0.02 - 0.125 * 0.0015, abs=1e-9)
+    assert res["signal_counts"][0]["count"] == 1
+
+
+def test_regime_matrix_and_ar48_blend_stats() -> None:
+    dts = ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-04"]
+    r_ar48 = pd.Series([0.0, 0.02, -0.01, 0.0], index=dts)
+    r_cand = pd.Series([0.0, 0.0, 0.04, 0.02], index=dts)
+    r_cand_sh = pd.Series([0.0, 0.01, 0.04, 0.02], index=dts)
+
+    # 凑够 >=20 个样本测 blend
+    long_dts = [f"2026-01-{i+1:02d}" for i in range(25)]
+    ar48_l = pd.Series([0.0] + [0.01 if i % 2 == 0 else -0.01 for i in range(24)], index=long_dts)
+    cand_l = pd.Series([0.0] + [-0.01 if i % 2 == 0 else 0.02 for i in range(24)], index=long_dts)
+    blend = _compute_ar48_blend_stats(ar48_l, cand_l, weight=0.20)
+    assert blend["weight_pct"] == 20
+    assert blend["blend_ret_1y_pct"] > blend["base_ret_1y_pct"]
+    assert blend["delta_dd_pct"] <= 0.0
+
+    mat = _compute_regime_matrix(
+        dts,
+        ["offensive", "offensive", "defensive", "extreme_panic"],
+        [
+            {
+                "id": "bench_x",
+                "curve_key": "x",
+                "name": "测试战法",
+                "role": "bench",
+                "category": "reversal",
+                "category_label": "反转",
+                "color": "#fff",
+                "daily_rets": r_cand,
+                "shielded_daily_rets": r_cand_sh,
+            }
+        ],
+    )
+    row = mat["rows"][0]
+    assert row["cells"]["defensive"]["cum_ret_pct"] == pytest.approx(4.0, abs=1e-6)
+    assert row["cells"]["offensive"]["shielded_cum_ret_pct"] == pytest.approx(1.0, abs=1e-6)
+    assert row["best_regime"] == "defensive"

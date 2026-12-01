@@ -2301,6 +2301,46 @@ export const triggerG3AiBroadcastNow = () =>
 
 export type HealthLight = 'green' | 'yellow' | 'red' | 'unknown'
 
+export interface ShadowBlendStats {
+  weight_pct: number
+  base_ret_1y_pct: number
+  base_max_dd_1y_pct: number
+  base_calmar_1y: number
+  blend_ret_1y_pct: number
+  blend_max_dd_1y_pct: number
+  blend_calmar_1y: number
+  delta_ret_pct: number
+  delta_dd_pct: number
+  delta_calmar: number
+}
+
+export interface ShadowStrategyDiagnostics {
+  blend_with_ar48_raw?: ShadowBlendStats | Record<string, never>
+  blend_with_ar48_shielded?: ShadowBlendStats | Record<string, never>
+  crowding: {
+    latest_count: number
+    avg_5d: number
+    avg_20d: number
+    max_20d: number
+    trend: 'expanding' | 'cooling' | 'normal' | string
+    note: string
+    series_60d: Array<{ date: string; count: number }>
+  }
+  monthly_returns: Array<{
+    month: string
+    ret_pct: number
+    shielded_ret_pct: number
+  }>
+  latest_signals_screened: Array<{
+    code: string
+    ts_code: string
+    name: string
+    ai_risk_light: string
+    ai_hard_blocked: boolean
+    ai_reason: string
+  }>
+}
+
 export interface G3StrategyHealthReport {
   schema: string
   generated_at: string
@@ -2314,6 +2354,62 @@ export interface G3StrategyHealthReport {
     action: string
     red_count: number
     yellow_count: number
+  }
+  action_brief?: {
+    current_regime: string
+    current_regime_label: string
+    latest_breadth_pct?: number | null
+    market_script: string
+    ar48_guidance: string
+    short_term_leaders: Array<{
+      id: string
+      name: string
+      category_label: string
+      ret_5d_pct?: number | null
+      ret_20d_pct?: number | null
+      ret_60d_pct?: number | null
+      crowding_note: string
+    }>
+    breakout_precursor: {
+      status: 'warming' | 'neutral' | 'cold' | string
+      recent_5d_avg: number
+      avg_20d: number
+      note: string
+    }
+    relay_reality_check: {
+      theoretical_60d_pct: number
+      executable_60d_pct: number
+      executable_1y_pct?: number | null
+      daily_turnover_pct?: number | null
+      note: string
+    }
+  }
+  regime_matrix?: {
+    regimes: Array<{ key: string; label: string; days: number }>
+    rows: Array<{
+      id: string
+      curve_key: string
+      name: string
+      role: string
+      category: string
+      category_label: string
+      color: string
+      best_regime: string
+      best_regime_label: string
+      cells: Record<
+        string,
+        {
+          days: number
+          cum_ret_pct?: number | null
+          win_rate_pct?: number | null
+          max_dd_pct?: number | null
+          shielded_cum_ret_pct?: number | null
+          shielded_win_rate_pct?: number | null
+          shielded_max_dd_pct?: number | null
+        }
+      >
+    }>
+    window_days: number
   }
   market_style: {
     summary: string
@@ -2406,6 +2502,7 @@ export interface G3StrategyHealthReport {
       rebal_every?: number
       color?: string
       exec_model?: string
+      ret_5d_pct?: number | null
       ret_20d_pct?: number | null
       ret_60d_pct?: number | null
       ret_120d_pct?: number | null
@@ -2413,9 +2510,19 @@ export interface G3StrategyHealthReport {
       max_dd_1y_pct: number
       calmar_1y?: number | null
       excess_vs_b0_60d_pct?: number | null
+      shielded_ret_20d_pct?: number | null
+      shielded_ret_60d_pct?: number | null
+      shielded_ret_120d_pct?: number | null
+      shielded_ret_1y_pct?: number | null
+      shielded_max_dd_1y_pct?: number | null
+      shielded_calmar_1y?: number | null
+      shielded_excess_vs_b0_60d_pct?: number | null
       corr_with_ar48?: number | null
       avg_turnover_daily_pct?: number | null
       active_days_pct?: number | null
+      signal_count_latest?: number | null
+      best_regime?: string
+      best_regime_label?: string
       ready_to_promote: boolean
       current_holdings: Array<{ code: string; ts_code: string; name: string; weight_pct: number }>
     }>
@@ -2429,6 +2536,7 @@ export interface G3StrategyHealthReport {
       eq: number
       [key: string]: string | number
     }>
+    curve_120d_shielded?: Array<Record<string, string | number>>
     categories?: Array<{ key: string; label: string }>
     summary?: {
       total_bench_count: number
@@ -2439,6 +2547,7 @@ export interface G3StrategyHealthReport {
       low_corr_winner_corr?: number | null
       low_corr_winner_exc_pct?: number | null
     }
+    diagnostics?: Record<string, ShadowStrategyDiagnostics>
   }
   defense_etf_13y_benchmark: Array<{
     id: string

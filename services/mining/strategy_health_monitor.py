@@ -54,6 +54,15 @@ SHADOW_CATEGORY_META: list[dict[str, str]] = [
     {"key": "short_term", "label": "短线情绪与博弈"},
 ]
 
+REGIME_ORDER: tuple[str, ...] = ("offensive", "balanced", "defensive", "extreme_panic")
+REGIME_LABELS: dict[str, str] = {
+    "offensive": "进攻期",
+    "balanced": "平衡震荡期",
+    "defensive": "防守急跌期",
+    "extreme_panic": "极端冰点期",
+}
+SHIELD_STOP_LOSS_PCT = -0.08
+
 SHADOW_STRATEGY_SPECS: list[dict[str, Any]] = [
     {
         "id": "bench_core_lowvol",
@@ -621,21 +630,22 @@ def evaluate_overall_health_verdict(
     }
 
 
-def select_shadow_candidates(strategy_id: str, pool: pd.DataFrame) -> list[str]:
-    """按战法规则对当日可交易截面排序，返回候选股票 code 列表（最多 top_k*3 只供一字板递补）。"""
+def select_shadow_candidates_with_count(strategy_id: str, pool: pd.DataFrame) -> tuple[list[str], int]:
+    """按战法规则对当日可交易截面排序，返回 (候选股票 code 列表, 当日全市场命中总家数)。"""
     if pool.empty:
-        return []
+        return [], 0
 
-    def _top_codes(sub: pd.DataFrame, score: pd.Series, limit: int = 30) -> list[str]:
-        if sub.empty:
-            return []
+    def _top_codes(sub: pd.DataFrame, score: pd.Series, limit: int = 30) -> tuple[list[str], int]:
+        total_cnt = len(sub)
+        if total_cnt == 0:
+            return [], 0
         sc = pd.to_numeric(score, errors="coerce").fillna(-1e9)
-        top_idx = sc.nlargest(min(limit, len(sub))).index
-        return sub.loc[top_idx, "code"].astype(str).tolist()
+        top_idx = sc.nlargest(min(limit, total_cnt)).index
+        return sub.loc[top_idx, "code"].astype(str).tolist(), int(total_cnt)
 
     liq = pool[pool["amt_20d"] >= 30_000_000.0] if strategy_id != "bench_micro_cap" else pool[pool["amt_20d"] >= 20_000_000.0]
     if liq.empty:
-        return []
+        return [], 0
 
     if strategy_id == "bench_core_lowvol":
         roe_rk = liq["roe_pct"].rank(pct=True)
@@ -670,7 +680,7 @@ def select_shadow_candidates(strategy_id: str, pool: pd.DataFrame) -> list[str]:
     if strategy_id == "bench_value_turnaround":
         pe_ok = liq["pe_proxy"].notna() & (liq["pe_proxy"] > 0) & (liq["pe_proxy"] <= 80.0)
         if pe_ok.sum() < 30:
-            return []
+            return [], 0
         pe_cut = liq.loc[pe_ok, "pe_proxy"].quantile(0.35)
         sub = liq[
             pe_ok
@@ -742,7 +752,7 @@ def select_shadow_candidates(strategy_id: str, pool: pd.DataFrame) -> list[str]:
             & (liq["ret_5d"].fillna(999) <= 0.20)
         ].copy()
         if sub_ind.empty:
-            return []
+            return [], 0
         ind_amt_med = sub_ind.groupby("industry")["amt_20d"].transform("median")
         sub = sub_ind[sub_ind["amt_20d"] >= ind_amt_med]
         sc = (
@@ -769,7 +779,7 @@ def select_shadow_candidates(strategy_id: str, pool: pd.DataFrame) -> list[str]:
     if strategy_id == "bench_micro_cap":
         mv_s = liq["circ_mv"].dropna()
         if len(mv_s) < 50:
-            return []
+            return [], 0
         mv_cut = mv_s.quantile(0.20)
         sub = liq[
             (liq["net_profit"].fillna(0) > 0)
@@ -829,7 +839,13 @@ def select_shadow_candidates(strategy_id: str, pool: pd.DataFrame) -> list[str]:
         )
         return _top_codes(sub, sc, 18)
 
-    return []
+    return [], 0
+
+
+def select_shadow_candidates(strategy_id: str, pool: pd.DataFrame) -> list[str]:
+    """兼容旧调用签名：仅返回排序后的候选股票 code 列表。"""
+    codes, _ = select_shadow_candidates_with_count(strategy_id, pool)
+    return codes
 
 
 def simulate_shadow_strategy_series(
@@ -838,13 +854,17 @@ def simulate_shadow_strategy_series(
     spec: dict[str, Any],
     *,
     nm_map: dict[str, str] | None = None,
+    stop_loss_pct: float | None = None,
+    idle_daily_rets: dict[str, float] | None = None,
+    row_map_cache: dict[str, dict[str, tuple[float, float, bool, bool]]] | None = None,
+    cands_cache: dict[str, tuple[list[str], int]] | None = None,
 ) -> dict[str, Any]:
-    """按统一公平物理尺子模拟单条替补战法的净值、换手与在仓天数。
+    """按统一公平物理尺子模拟单条替补战法的净值、换手、信号拥挤度与在仓天数。
 
     规则：
     - prev_dt 收盘选股，dt 日开盘按 T+1 可成交性撮合（跳过次日一字涨停/开盘封板，跌停卖不出顺延）；
     - 老仓继续持有吃 Close-to-Close (`fwd_1d`)，新买入部分吃 Open-to-Close (`fwd_o2c_1d`)；
-    - 扣除真实单边买入/卖出换手费用；无信号或不足槽位时余量保持现金（0%收益）。
+    - 可选风控外壳：当开启 `stop_loss_pct`（如 -0.08）时逐票触发开盘硬止损；当开启 `idle_daily_rets` 时闲置资金泊入 B0。
     """
     n = len(eval_dates)
     if n < 2:
@@ -856,6 +876,8 @@ def simulate_shadow_strategy_series(
             "avg_turnover_daily_pct": 0.0,
             "active_days_pct": 0.0,
             "latest_holdings": [],
+            "latest_codes": [],
+            "signal_counts": [],
         }
 
     top_k = max(1, int(spec["top_k"]))
@@ -865,61 +887,72 @@ def simulate_shadow_strategy_series(
     fill_cash = bool(spec.get("fill_cash_on_shortage", False))
 
     held_w: dict[str, float] = {}
+    pos_cum_factor: dict[str, float] = {}
     days_since_rebal = rebal_every
     daily_rets = [0.0]
     turnovers: list[float] = []
+    signal_counts: list[dict[str, Any]] = []
     active_days = 0
     latest_picks_codes: list[str] = []
     latest_names: dict[str, str] = dict(nm_map or {})
 
     for i in range(1, n):
         prev_dt = eval_dates[i - 1]
+        dt = eval_dates[i]
+        row_map = row_map_cache.get(prev_dt) if row_map_cache is not None else None
         g_prev = by_dt.get(prev_dt)
-        if g_prev is None or g_prev.empty:
-            daily_rets.append(0.0)
-            turnovers.append(0.0)
-            days_since_rebal += 1
-            if sum(held_w.values()) > 1e-6:
-                active_days += 1
-            continue
+        if row_map is None:
+            if g_prev is None or g_prev.empty:
+                idle_r = float(idle_daily_rets.get(dt, 0.0)) if idle_daily_rets else 0.0
+                idle_w = max(0.0, 1.0 - sum(held_w.values()))
+                daily_rets.append(idle_w * idle_r)
+                turnovers.append(0.0)
+                signal_counts.append({"date": prev_dt, "count": 0})
+                days_since_rebal += 1
+                if sum(held_w.values()) > 1e-6:
+                    active_days += 1
+                continue
 
-        # 提取 prev_dt 的行情查表字典
-        codes_arr = g_prev["code"].astype(str).tolist()
-        fwd1_arr = g_prev["fwd_1d"].fillna(0.0).tolist()
-        o2c_arr = g_prev["fwd_o2c_1d"].fillna(0.0).tolist()
-        cnb_arr = g_prev["cannot_buy_next"].fillna(0).tolist()
-        cns_arr = g_prev["cannot_sell_next"].fillna(0).tolist()
-        if "name" in g_prev.columns:
-            for c_s, nm_s in zip(codes_arr, g_prev["name"].astype(str).tolist()):
-                latest_names.setdefault(c_s, nm_s)
+            codes_arr = g_prev["code"].astype(str).tolist()
+            fwd1_arr = g_prev["fwd_1d"].fillna(0.0).tolist()
+            o2c_arr = g_prev["fwd_o2c_1d"].fillna(0.0).tolist()
+            cnb_arr = g_prev["cannot_buy_next"].fillna(0).tolist()
+            cns_arr = g_prev["cannot_sell_next"].fillna(0).tolist()
+            if "name" in g_prev.columns:
+                for c_s, nm_s in zip(codes_arr, g_prev["name"].astype(str).tolist()):
+                    latest_names.setdefault(c_s, nm_s)
+            row_map = {
+                c_s: (float(f1), float(o2c), int(nb) == 1, int(ns) == 1)
+                for c_s, f1, o2c, nb, ns in zip(codes_arr, fwd1_arr, o2c_arr, cnb_arr, cns_arr)
+            }
 
-        row_map = {
-            c_s: (float(f1), float(o2c), int(nb) == 1, int(ns) == 1)
-            for c_s, f1, o2c, nb, ns in zip(codes_arr, fwd1_arr, o2c_arr, cnb_arr, cns_arr)
-        }
+        if cands_cache is not None and prev_dt in cands_cache:
+            cands_prev, total_sig_cnt = cands_cache[prev_dt]
+        elif g_prev is not None and not g_prev.empty:
+            cands_prev, total_sig_cnt = select_shadow_candidates_with_count(str(spec["id"]), g_prev)
+        else:
+            cands_prev, total_sig_cnt = [], 0
+        signal_counts.append({"date": prev_dt, "count": int(total_sig_cnt)})
 
         if days_since_rebal >= rebal_every:
-            cands = select_shadow_candidates(str(spec["id"]), g_prev)
-            # 1. 保留跌停封死卖不出的老仓
             locked_w: dict[str, float] = {}
             for hc, hw in held_w.items():
                 info = row_map.get(hc)
                 if info is not None and info[3] and hw > 1e-9:
                     locked_w[hc] = hw
 
-            # 2. 筛选最终目标持仓名单（优先保留仍在候选池内的老仓，其余跳过次日买不进）
-            cand_set = set(cands[:top_k])
+            cand_set = set(cands_prev[:top_k])
             picked_new: list[str] = []
             for hc in held_w:
                 if hc in cand_set and hc not in locked_w and len(locked_w) + len(picked_new) < top_k:
                     picked_new.append(hc)
-            for cc in cands:
+            for cc in cands_prev:
                 if len(locked_w) + len(picked_new) >= top_k:
                     break
                 if cc in locked_w or cc in picked_new:
                     continue
                 info = row_map.get(cc)
-                if info is None or info[2]:  # 次日一字涨停或不可买，跳过并顺延递补
+                if info is None or info[2]:
                     continue
                 picked_new.append(cc)
 
@@ -934,10 +967,10 @@ def simulate_shadow_strategy_series(
                 for pc in picked_new:
                     target_w[pc] = each_w
 
-            # 3. 核算老仓继续持有 vs 新买 vs 卖出换手及成本
             gross_ret = 0.0
             buy_to = 0.0
             sell_to = 0.0
+            new_factors: dict[str, float] = {}
             for c_all in set(held_w) | set(target_w):
                 old_w = held_w.get(c_all, 0.0)
                 new_w = target_w.get(c_all, 0.0)
@@ -945,41 +978,67 @@ def simulate_shadow_strategy_series(
                 if new_w > old_w:
                     gross_ret += old_w * f1 + (new_w - old_w) * o2c
                     buy_to += new_w - old_w
+                    old_f = pos_cum_factor.get(c_all, 1.0) * (1.0 + f1)
+                    new_f = 1.0 + o2c
+                    new_factors[c_all] = (old_w * old_f + (new_w - old_w) * new_f) / max(1e-9, new_w)
                 else:
                     gross_ret += new_w * f1
                     sell_to += old_w - new_w
+                    if new_w > 1e-9:
+                        new_factors[c_all] = pos_cum_factor.get(c_all, 1.0) * (1.0 + f1)
 
-            net_ret = gross_ret - (buy_to * buy_cost + sell_to * sell_cost)
+            idle_w = max(0.0, 1.0 - sum(target_w.values()))
+            idle_ret = idle_w * float(idle_daily_rets.get(dt, 0.0)) if idle_daily_rets else 0.0
+            net_ret = gross_ret + idle_ret - (buy_to * buy_cost + sell_to * sell_cost)
             held_w = target_w
+            pos_cum_factor = new_factors
             days_since_rebal = 1
             turnovers.append(0.5 * (buy_to + sell_to))
             if target_w:
                 latest_picks_codes = list(target_w.keys())
         else:
-            net_ret = sum(
-                hw * row_map.get(hc, (0.0, 0.0, False, False))[0]
-                for hc, hw in held_w.items()
-            )
+            gross_ret = 0.0
+            sell_to = 0.0
+            kept_w: dict[str, float] = {}
+            kept_factors: dict[str, float] = {}
+            for hc, hw in held_w.items():
+                f1, _, _, cannot_sell = row_map.get(hc, (0.0, 0.0, False, False))
+                cur_pnl = pos_cum_factor.get(hc, 1.0) - 1.0
+                if stop_loss_pct is not None and cur_pnl <= stop_loss_pct and not cannot_sell:
+                    sell_to += hw
+                else:
+                    gross_ret += hw * f1
+                    kept_w[hc] = hw
+                    kept_factors[hc] = pos_cum_factor.get(hc, 1.0) * (1.0 + f1)
+
+            idle_w = max(0.0, 1.0 - sum(kept_w.values()))
+            idle_ret = idle_w * float(idle_daily_rets.get(dt, 0.0)) if idle_daily_rets else 0.0
+            net_ret = gross_ret + idle_ret - (sell_to * sell_cost)
+            held_w = kept_w
+            pos_cum_factor = kept_factors
             days_since_rebal += 1
-            turnovers.append(0.0)
+            turnovers.append(0.5 * sell_to)
 
         if sum(held_w.values()) > 1e-6:
             active_days += 1
         daily_rets.append(float(max(-0.50, min(0.50, net_ret))))
 
-    # 尝试使用最新交易日收盘截面刷新最新示例持仓（若无信号则回退最近持仓）
     last_dt = eval_dates[-1]
-    g_last = by_dt.get(last_dt)
-    display_codes: list[str] = []
-    if g_last is not None and not g_last.empty:
-        if "name" in g_last.columns:
-            for c_s, nm_s in zip(g_last["code"].astype(str).tolist(), g_last["name"].astype(str).tolist()):
-                latest_names.setdefault(c_s, nm_s)
-        cands_last = select_shadow_candidates(str(spec["id"]), g_last)
-        display_codes = cands_last[: min(5, top_k)]
-    if not display_codes:
-        display_codes = list(held_w.keys())[:5] or latest_picks_codes[:5]
+    if cands_cache is not None and last_dt in cands_cache:
+        cands_last, last_sig_cnt = cands_cache[last_dt]
+    else:
+        g_last = by_dt.get(last_dt)
+        if g_last is not None and not g_last.empty:
+            if "name" in g_last.columns:
+                for c_s, nm_s in zip(g_last["code"].astype(str).tolist(), g_last["name"].astype(str).tolist()):
+                    latest_names.setdefault(c_s, nm_s)
+            cands_last, last_sig_cnt = select_shadow_candidates_with_count(str(spec["id"]), g_last)
+        else:
+            cands_last, last_sig_cnt = [], 0
+    signal_counts.append({"date": last_dt, "count": int(last_sig_cnt)})
 
+    latest_codes = cands_last[: max(8, top_k)]
+    display_codes = cands_last[: min(5, top_k)] if cands_last else (list(held_w.keys())[:5] or latest_picks_codes[:5])
     latest_holdings = [
         {
             "code": c.split(".")[0],
@@ -998,6 +1057,107 @@ def simulate_shadow_strategy_series(
         "avg_turnover_daily_pct": round(float(np.mean(turnovers) * 100.0), 2) if turnovers else 0.0,
         "active_days_pct": round(active_days / max(1, n - 1) * 100.0, 1),
         "latest_holdings": latest_holdings,
+        "latest_codes": latest_codes,
+        "signal_counts": signal_counts,
+    }
+
+
+def _compute_regime_matrix(
+    eval_dates: list[str],
+    regime_seq: list[str],
+    entries: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """统计各策略在 4 大市场体制（进攻/平衡/防守/极端冰点）下的累计收益、胜率与回撤。"""
+    regime_days = {r: int(sum(1 for x in regime_seq if x == r)) for r in REGIME_ORDER}
+    idx_by_reg = {r: [idx for idx, x in enumerate(regime_seq) if x == r] for r in REGIME_ORDER}
+
+    def _slice_metrics(r_ser: pd.Series | None, idxs: list[int]) -> tuple[float | None, float | None, float | None]:
+        if r_ser is None or not idxs:
+            return None, None, None
+        vals = r_ser.iloc[idxs].to_numpy(dtype=np.float64)
+        if len(vals) == 0:
+            return None, None, None
+        cum = round(float((np.prod(1.0 + vals) - 1.0) * 100.0), 2)
+        win = round(float(np.mean(vals > 0.0) * 100.0), 1)
+        dd = _nav_max_dd(pd.Series(np.cumprod(1.0 + vals)))
+        return cum, win, dd
+
+    rows: list[dict[str, Any]] = []
+    for e in entries:
+        r_raw: pd.Series = e["daily_rets"]
+        r_sh: pd.Series | None = e.get("shielded_daily_rets")
+        cells: dict[str, Any] = {}
+        best_reg = "balanced"
+        best_val = -1e9
+        for reg in REGIME_ORDER:
+            idxs = idx_by_reg[reg]
+            c_raw, w_raw, dd_raw = _slice_metrics(r_raw, idxs)
+            c_sh, w_sh, dd_sh = _slice_metrics(r_sh, idxs)
+            cells[reg] = {
+                "days": regime_days[reg],
+                "cum_ret_pct": c_raw,
+                "win_rate_pct": w_raw,
+                "max_dd_pct": dd_raw,
+                "shielded_cum_ret_pct": c_sh,
+                "shielded_win_rate_pct": w_sh,
+                "shielded_max_dd_pct": dd_sh,
+            }
+            if c_raw is not None and c_raw > best_val:
+                best_val = c_raw
+                best_reg = reg
+        rows.append({
+            "id": e["id"],
+            "curve_key": e["curve_key"],
+            "name": e["name"],
+            "role": e["role"],
+            "category": e["category"],
+            "category_label": e["category_label"],
+            "color": e["color"],
+            "best_regime": best_reg,
+            "best_regime_label": REGIME_LABELS.get(best_reg, best_reg),
+            "cells": cells,
+        })
+
+    return {
+        "regimes": [{"key": r, "label": REGIME_LABELS[r], "days": regime_days[r]} for r in REGIME_ORDER],
+        "rows": rows,
+        "window_days": len(eval_dates),
+    }
+
+
+def _compute_ar48_blend_stats(
+    ar48_rets: pd.Series,
+    cand_rets: pd.Series,
+    *,
+    weight: float = 0.20,
+) -> dict[str, Any]:
+    """计算 80% AR4.8 + 20% 候选战法混搭的 1 年收益、最大回撤与卡玛边际变化。"""
+    aligned = pd.DataFrame({"a": ar48_rets, "c": cand_rets}).dropna()
+    if len(aligned) < 20:
+        return {}
+    base_nav = (1.0 + aligned["a"]).cumprod()
+    blend_r = (1.0 - weight) * aligned["a"] + weight * aligned["c"]
+    blend_nav = (1.0 + blend_r).cumprod()
+
+    b_ret = round((float(base_nav.iloc[-1] / base_nav.iloc[0]) - 1.0) * 100.0, 2)
+    b_dd = _nav_max_dd(base_nav)
+    b_cal = round(b_ret / max(0.5, b_dd), 2) if b_dd > 0 else round(b_ret, 2)
+
+    m_ret = round((float(blend_nav.iloc[-1] / blend_nav.iloc[0]) - 1.0) * 100.0, 2)
+    m_dd = _nav_max_dd(blend_nav)
+    m_cal = round(m_ret / max(0.5, m_dd), 2) if m_dd > 0 else round(m_ret, 2)
+
+    return {
+        "weight_pct": int(round(weight * 100)),
+        "base_ret_1y_pct": b_ret,
+        "base_max_dd_1y_pct": b_dd,
+        "base_calmar_1y": b_cal,
+        "blend_ret_1y_pct": m_ret,
+        "blend_max_dd_1y_pct": m_dd,
+        "blend_calmar_1y": m_cal,
+        "delta_ret_pct": round(m_ret - b_ret, 2),
+        "delta_dd_pct": round(m_dd - b_dd, 2),
+        "delta_calmar": round(m_cal - b_cal, 2),
     }
 
 
@@ -1014,7 +1174,7 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
                 age = now - snap_p.stat().st_mtime
                 if age < 3600.0 * 4:
                     cached = json.loads(snap_p.read_text(encoding="utf-8"))
-                    if isinstance(cached, dict) and cached.get("schema") == "strategy_health_monitor/2":
+                    if isinstance(cached, dict) and cached.get("schema") == "strategy_health_monitor/3":
                         with _CACHE_LOCK:
                             _MEM_CACHE["payload"] = cached
                             _MEM_CACHE["expires_at"] = now + CACHE_TTL_SEC
@@ -1293,6 +1453,7 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     style_rows: list[dict[str, Any]] = []
     ic_rows: list[dict[str, Any]] = []
     eq_mkt_rets: list[float] = []
+    breadth_by_dt: dict[str, float] = {}
 
     for dt in eval_dates:
         g = by_dt.get(dt)
@@ -1303,8 +1464,16 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         # 过滤活跃可交易池（成交额 >= 3000 万）
         liq = g[(g["amt_20d"] >= 30_000_000.0) & (g["fwd_1d"].notna())].copy()
         if len(liq) < 150:
+            # 最新一天 fwd_1d 为 NaN，仍可计算当日宽度供体制兜底
+            liq_b = g[(g["amt_20d"] >= 30_000_000.0) & (g["ma20"].notna())]
+            if len(liq_b) >= 150:
+                breadth_by_dt[dt] = round(float((liq_b["adj_c"] > liq_b["ma20"]).mean() * 100.0), 1)
             eq_mkt_rets.append(0.0)
             continue
+
+        ma_ok = liq["ma20"].notna()
+        if ma_ok.sum() >= 100:
+            breadth_by_dt[dt] = round(float((liq.loc[ma_ok, "adj_c"] > liq.loc[ma_ok, "ma20"]).mean() * 100.0), 1)
 
         mkt_r = float(liq["fwd_1d"].mean())
         eq_mkt_rets.append(mkt_r)
@@ -1425,9 +1594,10 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     else:
         latest_ic40, latest_ic20, ic_pos_ratio_40, ic_series, ic_light = 0.0, 0.0, 0.0, [], "unknown"
 
-    # 汇总 B2. AR4.8 现役净值 vs B0 防守底座滚动 60日 / 120日超额
+    # 汇总 B2. AR4.8 现役净值 vs B0 防守底座滚动 60日 / 120日超额 + 体制序列
     bt_path = runtime_path("mining_runs") / "ar1_historical_backtest_latest.json"
     ar47_nav = pd.Series(dtype=np.float64)
+    bt_regime_map: dict[str, str] = {}
     if bt_path.is_file():
         try:
             bt_doc = json.loads(bt_path.read_text(encoding="utf-8"))
@@ -1437,6 +1607,10 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
                 for p in pts
                 if isinstance(p, dict) and p.get("date") and (p.get("ar48") is not None or p.get("ar47") is not None)
             }
+            for p in pts:
+                if isinstance(p, dict) and p.get("date") and p.get("regime"):
+                    rg = str(p["regime"])
+                    bt_regime_map[str(p["date"])] = "offensive" if rg == "extreme_offensive" else rg
             ar47_nav = pd.Series({d: ar47_map[d] for d in eval_dates if d in ar47_map}, dtype=np.float64)
         except Exception:
             ar47_nav = pd.Series(dtype=np.float64)
@@ -1527,11 +1701,56 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         slip_light=str(slip_stats.get("light") or "unknown"),
     )
 
-    # 汇总 C. 模拟替补席实时考场（4 条基准 + 12 路 A 股主流正交战法，共 16 路近 250 日同台厮杀）
+    # 汇总 C. 模拟替补席实时考场（裸跑 vs -8%止损+B0泊车风控外壳 + 体制矩阵 + 80/20混搭解剖）
     eq_aligned_rets = [0.0] + eq_mkt_rets[:-1] if len(eq_mkt_rets) >= 2 else [0.0] * len(eval_dates)
     eq_nav = pd.Series((1.0 + pd.Series(eq_aligned_rets)).cumprod().values, index=eval_dates)
     ar47_aligned = ar47_nav.reindex(eval_dates).ffill().bfill() if not ar47_nav.empty else b0_nav.copy()
     ar48_daily_r = ar47_aligned.pct_change().fillna(0.0)
+
+    def _breadth_to_regime(bp: float | None) -> str:
+        if bp is None:
+            return "balanced"
+        if bp <= 18.0:
+            return "extreme_panic"
+        if bp < 38.0:
+            return "defensive"
+        if bp < 60.0:
+            return "balanced"
+        return "offensive"
+
+    regime_by_date: dict[str, str] = {}
+    for d in eval_dates:
+        if d in bt_regime_map and bt_regime_map[d] in REGIME_LABELS:
+            regime_by_date[d] = bt_regime_map[d]
+        else:
+            regime_by_date[d] = _breadth_to_regime(breadth_by_dt.get(d))
+    regime_seq_eval = [regime_by_date[d] for d in eval_dates]
+    current_regime = regime_by_date.get(latest_date, "balanced")
+    latest_breadth_pct = breadth_by_dt.get(latest_date)
+
+    # 预构建一次行映射与 12 路选股缓存，使双模式（裸跑 + 风控外壳）模拟零冗余选股开销
+    row_map_cache: dict[str, dict[str, tuple[float, float, bool, bool]]] = {}
+    for dt_k, g_dt in by_dt.items():
+        if g_dt is None or g_dt.empty:
+            continue
+        row_map_cache[dt_k] = {
+            str(c_s): (float(f1), float(o2c), int(nb) == 1, int(ns) == 1)
+            for c_s, f1, o2c, nb, ns in zip(
+                g_dt["code"].astype(str).tolist(),
+                g_dt["fwd_1d"].fillna(0.0).tolist(),
+                g_dt["fwd_o2c_1d"].fillna(0.0).tolist(),
+                g_dt["cannot_buy_next"].fillna(0).tolist(),
+                g_dt["cannot_sell_next"].fillna(0).tolist(),
+            )
+        }
+
+    cands_cache_all: dict[str, dict[str, tuple[list[str], int]]] = {s["id"]: {} for s in SHADOW_STRATEGY_SPECS}
+    for dt_k in eval_dates:
+        g_dt = by_dt.get(dt_k)
+        if g_dt is None or g_dt.empty:
+            continue
+        for s in SHADOW_STRATEGY_SPECS:
+            cands_cache_all[s["id"]][dt_k] = select_shadow_candidates_with_count(str(s["id"]), g_dt)
 
     # 将全部曲线统一归一化起点为 1.0（近 120 交易日对比曲线）
     base_entries: list[dict[str, Any]] = [
@@ -1548,9 +1767,13 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             "exec_model": "现役物理实盘口径",
             "nav": ar47_aligned,
             "daily_rets": ar48_daily_r,
+            "shielded_nav": ar47_aligned,
+            "shielded_daily_rets": ar48_daily_r,
             "avg_turnover_daily_pct": None,
             "active_days_pct": 100.0,
             "current_holdings": [],
+            "latest_codes": [],
+            "signal_counts": [],
         },
         {
             "id": "b0_defense",
@@ -1565,9 +1788,13 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             "exec_model": "双均线+破线日频切国债",
             "nav": b0_nav,
             "daily_rets": b0_nav.pct_change().fillna(0.0),
+            "shielded_nav": b0_nav,
+            "shielded_daily_rets": b0_nav.pct_change().fillna(0.0),
             "avg_turnover_daily_pct": None,
             "active_days_pct": 100.0,
             "current_holdings": b0_holdings,
+            "latest_codes": [],
+            "signal_counts": [],
         },
         {
             "id": "ar47_nohk_etf",
@@ -1582,9 +1809,13 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             "exec_model": "5日轮动 · 单边0.06%",
             "nav": ar47_nohk_nav,
             "daily_rets": ar47_nohk_nav.pct_change().fillna(0.0),
+            "shielded_nav": ar47_nohk_nav,
+            "shielded_daily_rets": ar47_nohk_nav.pct_change().fillna(0.0),
             "avg_turnover_daily_pct": None,
             "active_days_pct": 100.0,
             "current_holdings": ar47_nohk_holdings,
+            "latest_codes": [],
+            "signal_counts": [],
         },
         {
             "id": "mkt_equal_weight",
@@ -1599,15 +1830,37 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             "exec_model": "全市场日频等权",
             "nav": eq_nav,
             "daily_rets": eq_nav.pct_change().fillna(0.0),
+            "shielded_nav": eq_nav,
+            "shielded_daily_rets": eq_nav.pct_change().fillna(0.0),
             "avg_turnover_daily_pct": None,
             "active_days_pct": 100.0,
             "current_holdings": [],
+            "latest_codes": [],
+            "signal_counts": [],
         },
     ]
 
     sim_entries: list[dict[str, Any]] = []
     for spec in SHADOW_STRATEGY_SPECS:
-        sim_res = simulate_shadow_strategy_series(by_dt, eval_dates, spec, nm_map=nm_map)
+        sc_cache = cands_cache_all[spec["id"]]
+        raw_res = simulate_shadow_strategy_series(
+            by_dt,
+            eval_dates,
+            spec,
+            nm_map=nm_map,
+            row_map_cache=row_map_cache,
+            cands_cache=sc_cache,
+        )
+        sh_res = simulate_shadow_strategy_series(
+            by_dt,
+            eval_dates,
+            spec,
+            nm_map=nm_map,
+            stop_loss_pct=SHIELD_STOP_LOSS_PCT,
+            idle_daily_rets=b0_daily_r,
+            row_map_cache=row_map_cache,
+            cands_cache=sc_cache,
+        )
         sim_entries.append({
             "id": spec["id"],
             "curve_key": spec["curve_key"],
@@ -1619,18 +1872,31 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             "rebal_every": spec["rebal_every"],
             "color": spec["color"],
             "exec_model": spec["exec_model"],
-            "nav": sim_res["nav"],
-            "daily_rets": sim_res["daily_rets"],
-            "avg_turnover_daily_pct": sim_res["avg_turnover_daily_pct"],
-            "active_days_pct": sim_res["active_days_pct"],
-            "current_holdings": sim_res["latest_holdings"],
+            "nav": raw_res["nav"],
+            "daily_rets": raw_res["daily_rets"],
+            "avg_turnover_daily_pct": raw_res["avg_turnover_daily_pct"],
+            "active_days_pct": raw_res["active_days_pct"],
+            "current_holdings": raw_res["latest_holdings"],
+            "latest_codes": raw_res["latest_codes"],
+            "signal_counts": raw_res["signal_counts"],
+            "shielded_nav": sh_res["nav"],
+            "shielded_daily_rets": sh_res["daily_rets"],
         })
+
+    # 体制热力矩阵（AR4.8 + 12 路战法）
+    regime_matrix = _compute_regime_matrix(eval_dates, regime_seq_eval, [base_entries[0]] + sim_entries)
+    best_regime_by_id = {
+        r["id"]: (r["best_regime"], r["best_regime_label"])
+        for r in regime_matrix["rows"]
+    }
 
     b0_r60 = _nav_period_ret(b0_nav, 60) or 0.0
 
     def _build_bench_row(entry: dict[str, Any]) -> dict[str, Any]:
         s_nav: pd.Series = entry["nav"]
         d_ret: pd.Series = entry["daily_rets"]
+        sh_nav: pd.Series = entry["shielded_nav"]
+        r5 = _nav_period_ret(s_nav, 5)
         r20 = _nav_period_ret(s_nav, 20)
         r60 = _nav_period_ret(s_nav, 60)
         r120 = _nav_period_ret(s_nav, 120)
@@ -1639,6 +1905,19 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         calmar_1y = round(r_all / max(0.5, dd_all), 2) if dd_all > 0 else (round(r_all, 2) if r_all > 0 else 0.0)
         exc_b0_60 = round(float(r60 - b0_r60), 2) if r60 is not None else None
         corr_ar48 = round(_safe_float(d_ret.tail(120).corr(ar48_daily_r.tail(120)), 0.0), 2) if len(d_ret) >= 20 else None
+
+        sh_r20 = _nav_period_ret(sh_nav, 20)
+        sh_r60 = _nav_period_ret(sh_nav, 60)
+        sh_r120 = _nav_period_ret(sh_nav, 120)
+        sh_r_all = round((float(sh_nav.iloc[-1] / sh_nav.iloc[0]) - 1.0) * 100.0, 2) if len(sh_nav) >= 2 and float(sh_nav.iloc[0]) > 0 else 0.0
+        sh_dd = _nav_max_dd(sh_nav)
+        sh_calmar = round(sh_r_all / max(0.5, sh_dd), 2) if sh_dd > 0 else (round(sh_r_all, 2) if sh_r_all > 0 else 0.0)
+        sh_exc_b0_60 = round(float(sh_r60 - b0_r60), 2) if sh_r60 is not None else None
+
+        sig_list = entry.get("signal_counts") or []
+        sig_latest = int(sig_list[-1]["count"]) if sig_list else None
+        b_reg, b_reg_lbl = best_regime_by_id.get(entry["id"], ("balanced", "平衡震荡期"))
+
         # 替补接棒资格：近 60 日跑赢 B0 >= +3% 且近 20 日为正
         ready = bool(entry["role"] == "bench" and exc_b0_60 is not None and exc_b0_60 >= 3.0 and (r20 or 0.0) > 0.0)
         return {
@@ -1652,6 +1931,7 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             "rebal_every": entry["rebal_every"],
             "color": entry["color"],
             "exec_model": entry["exec_model"],
+            "ret_5d_pct": r5,
             "ret_20d_pct": r20,
             "ret_60d_pct": r60,
             "ret_120d_pct": r120,
@@ -1659,9 +1939,19 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             "max_dd_1y_pct": dd_all,
             "calmar_1y": calmar_1y,
             "excess_vs_b0_60d_pct": exc_b0_60,
+            "shielded_ret_20d_pct": sh_r20,
+            "shielded_ret_60d_pct": sh_r60,
+            "shielded_ret_120d_pct": sh_r120,
+            "shielded_ret_1y_pct": sh_r_all,
+            "shielded_max_dd_1y_pct": sh_dd,
+            "shielded_calmar_1y": sh_calmar,
+            "shielded_excess_vs_b0_60d_pct": sh_exc_b0_60,
             "corr_with_ar48": corr_ar48,
             "avg_turnover_daily_pct": entry["avg_turnover_daily_pct"],
             "active_days_pct": entry["active_days_pct"],
+            "signal_count_latest": sig_latest,
+            "best_regime": b_reg,
+            "best_regime_label": b_reg_lbl,
             "ready_to_promote": ready,
             "current_holdings": entry["current_holdings"],
         }
@@ -1688,28 +1978,216 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         "low_corr_winner_exc_pct": low_corr_winner["excess_vs_b0_60d_pct"] if low_corr_winner else None,
     }
 
-    # 近 120 交易日替补席对比净值曲线（含全部 16 条）
+    # 为 12 路替补构建深度解剖数据包（80/20 混搭 AR4.8 + 信号家数拥挤度 + 逐月收益 + 带 AI 排雷灯今日信号）
+    try:
+        from services.g3.ai_screening import (
+            evaluate_buy_risk_gate,
+            load_recent_st_alias_map,
+            load_saved_screening,
+        )
+
+        _saved_sc_doc = load_saved_screening()
+        _recent_st_map = load_recent_st_alias_map()
+    except Exception:
+        evaluate_buy_risk_gate = None  # type: ignore[assignment]
+        _saved_sc_doc = None
+        _recent_st_map = None
+
+    diagnostics: dict[str, Any] = {}
+    for entry in sim_entries:
+        sid = entry["id"]
+        sig_pts = entry["signal_counts"]
+        last_cnt = int(sig_pts[-1]["count"]) if sig_pts else 0
+        tail20_cnts = [int(p["count"]) for p in sig_pts[-20:]]
+        tail5_cnts = [int(p["count"]) for p in sig_pts[-5:]]
+        avg20 = round(float(np.mean(tail20_cnts)), 1) if tail20_cnts else 0.0
+        avg5 = round(float(np.mean(tail5_cnts)), 1) if tail5_cnts else 0.0
+        max20 = max(tail20_cnts) if tail20_cnts else 0
+        if avg20 >= 1.0 and last_cnt >= avg20 * 1.4:
+            crowd_trend = "expanding"
+            crowd_note = f"信号家数升温（今日 {last_cnt} 只 vs 20日均 {avg20:.1f} 只），风格正在聚集"
+        elif avg20 >= 2.0 and last_cnt <= avg20 * 0.5:
+            crowd_trend = "cooling"
+            crowd_note = f"信号家数回落（今日 {last_cnt} 只 vs 20日均 {avg20:.1f} 只），前期脉冲接近尾声，切忌追高"
+        else:
+            crowd_trend = "normal"
+            crowd_note = f"信号家数平稳（今日 {last_cnt} 只 · 近20日均值 {avg20:.1f} 只 · 峰值 {max20} 只）"
+
+        df_m = pd.DataFrame({
+            "month": [d[:7] for d in eval_dates],
+            "raw": entry["daily_rets"].to_numpy(dtype=np.float64),
+            "sh": entry["shielded_daily_rets"].to_numpy(dtype=np.float64),
+        })
+        monthly_returns = []
+        for m_k, grp_m in df_m.groupby("month", sort=True):
+            monthly_returns.append({
+                "month": str(m_k),
+                "ret_pct": round(float((np.prod(1.0 + grp_m["raw"].to_numpy()) - 1.0) * 100.0), 2),
+                "shielded_ret_pct": round(float((np.prod(1.0 + grp_m["sh"].to_numpy()) - 1.0) * 100.0), 2),
+            })
+
+        screened_signals = []
+        for ts_c in (entry.get("latest_codes") or [])[:8]:
+            c6 = str(ts_c).split(".")[0].zfill(6)
+            nm_s = nm_map.get(str(ts_c), str(ts_c))
+            if evaluate_buy_risk_gate is not None:
+                try:
+                    ag = evaluate_buy_risk_gate(
+                        c6,
+                        name=nm_s,
+                        is_etf=False,
+                        saved_doc=_saved_sc_doc,
+                        recent_st_map=_recent_st_map,
+                    )
+                    light = str(ag.get("risk_light") or "unknown")
+                    blocked = bool(ag.get("hard_blocked"))
+                    reason = str(ag.get("reason") or "")
+                except Exception:
+                    light, blocked, reason = "unknown", False, "排雷服务不可用"
+            else:
+                light, blocked, reason = "unknown", False, "尚未执行排雷"
+            screened_signals.append({
+                "code": c6,
+                "ts_code": str(ts_c),
+                "name": nm_s,
+                "ai_risk_light": light,
+                "ai_hard_blocked": blocked,
+                "ai_reason": reason,
+            })
+
+        diagnostics[sid] = {
+            "blend_with_ar48_raw": _compute_ar48_blend_stats(ar48_daily_r, entry["daily_rets"], weight=0.20),
+            "blend_with_ar48_shielded": _compute_ar48_blend_stats(ar48_daily_r, entry["shielded_daily_rets"], weight=0.20),
+            "crowding": {
+                "latest_count": last_cnt,
+                "avg_5d": avg5,
+                "avg_20d": avg20,
+                "max_20d": max20,
+                "trend": crowd_trend,
+                "note": crowd_note,
+                "series_60d": sig_pts[-60:],
+            },
+            "monthly_returns": monthly_returns[-12:],
+            "latest_signals_screened": screened_signals,
+        }
+
+    # 汇总模块 1：今日战场天气与短期方向导航卡（action_brief）
+    sim_by_id = {r["id"]: r for r in sim_rows}
+    short_leaders_raw = sorted(
+        [r for r in sim_rows if (r["ret_20d_pct"] or -999.0) > 0.0],
+        key=lambda x: ((x["ret_5d_pct"] or 0.0) * 0.5 + (x["ret_20d_pct"] or 0.0) * 0.5),
+        reverse=True,
+    )
+    if not short_leaders_raw:
+        short_leaders_raw = sim_rows[:2]
+    short_term_leaders = []
+    for lr in short_leaders_raw[:2]:
+        d_info = diagnostics.get(lr["id"], {})
+        c_note = ((d_info.get("crowding") or {}).get("note")) or ""
+        short_term_leaders.append({
+            "id": lr["id"],
+            "name": lr["name"],
+            "category_label": lr["category_label"],
+            "ret_5d_pct": lr["ret_5d_pct"],
+            "ret_20d_pct": lr["ret_20d_pct"],
+            "ret_60d_pct": lr["ret_60d_pct"],
+            "crowding_note": c_note,
+        })
+
+    brk_pts = (diagnostics.get("bench_high_breakout") or {}).get("crowding") or {}
+    sec_pts = (diagnostics.get("bench_sector_leader") or {}).get("crowding") or {}
+    brk_avg5 = float(brk_pts.get("avg_5d") or 0.0) + float(sec_pts.get("avg_5d") or 0.0)
+    brk_avg20 = float(brk_pts.get("avg_20d") or 0.0) + float(sec_pts.get("avg_20d") or 0.0)
+    if brk_avg20 > 0 and brk_avg5 >= brk_avg20 * 1.25 and brk_avg5 >= 15.0:
+        brk_status = "warming"
+        brk_note = f"新高突破+强行业龙头近5日信号均值升至 {brk_avg5:.0f} 家（20日均 {brk_avg20:.0f}），主升进攻动量正在回暖"
+    elif brk_avg5 <= max(8.0, brk_avg20 * 0.75):
+        brk_status = "cold"
+        brk_note = f"新高突破+强行业龙头近5日均值仅 {brk_avg5:.0f} 家（20日均 {brk_avg20:.0f}），追涨主升窗口尚未打开"
+    else:
+        brk_status = "neutral"
+        brk_note = f"新高突破+强行业龙头近5日均值 {brk_avg5:.0f} 家（20日均 {brk_avg20:.0f}），维持局部结构轮动"
+
+    spec_card = next((c for c in style_cards if c["key"] == "spec_vs_trend"), None)
+    fb_row = sim_by_id.get("bench_first_board_relay")
+    theo_60 = float(spec_card["ret_60d_pct"]) if spec_card else 0.0
+    real_60 = float(fb_row["ret_60d_pct"]) if (fb_row and fb_row["ret_60d_pct"] is not None) else 0.0
+    relay_reality_check = {
+        "theoretical_60d_pct": theo_60,
+        "executable_60d_pct": real_60,
+        "executable_1y_pct": fb_row["ret_1y_pct"] if fb_row else None,
+        "daily_turnover_pct": fb_row["avg_turnover_daily_pct"] if fb_row else None,
+        "note": (
+            f"理论涨停情绪60日 {theo_60:+.1f}%（含买不到的一字板），"
+            f"剔除一字并按T+1开盘与真实摩擦后实算仅 {real_60:+.1f}%，切忌被纸面情绪曲线误导追板。"
+        ),
+    }
+
+    current_regime_label = REGIME_LABELS.get(current_regime, "平衡震荡期")
+    market_script = (
+        f"当前处于【{current_regime_label}】"
+        + (f"（全市场站上MA20宽度 {latest_breadth_pct:.1f}%）" if latest_breadth_pct is not None else "")
+        + f"：近60日主导风格为【{' · '.join(dominant_tags) if dominant_tags else '结构拉锯'}】。"
+    )
+    if verdict["status"] == "FUSE_TO_B0":
+        ar48_guidance = "AR4.8 核心体征触发熔断预警：暂停个股新开仓，严格退守 B0 跨资产低波防御池，等待因子 RankIC 修复。"
+    elif verdict["status"] == "CAUTION":
+        ar48_guidance = "AR4.8 进入边际衰减警戒：建议主动压缩个股进攻预算，剩余资金留存低波防守 ETF。"
+    elif current_regime == "offensive":
+        ar48_guidance = "当前处于主升进攻窗口且 AR4.8 体征健康，按 CleanDual + 宽基 ETF 纪律顺风执行。"
+    elif current_regime == "extreme_panic":
+        ar48_guidance = "当前处于极端冰点区：严守 30m 确认与 i+6 冷却锁纪律，半仓白盒真龙 + 半仓 AllVol_18% 避险。"
+    else:
+        ar48_guidance = "当前属非进攻休眠期且 AR4.8 生命体征健康（绿灯）：守住 AllVol_18% 跨资产防守即为正确动作，切忌因局部反弹手痒乱切招。"
+
+    action_brief = {
+        "current_regime": current_regime,
+        "current_regime_label": current_regime_label,
+        "latest_breadth_pct": latest_breadth_pct,
+        "market_script": market_script,
+        "ar48_guidance": ar48_guidance,
+        "short_term_leaders": short_term_leaders,
+        "breakout_precursor": {
+            "status": brk_status,
+            "recent_5d_avg": round(brk_avg5, 1),
+            "avg_20d": round(brk_avg20, 1),
+            "note": brk_note,
+        },
+        "relay_reality_check": relay_reality_check,
+    }
+
+    # 近 120 交易日替补席对比净值曲线（裸跑版 + 风控外壳版）
     all_entries = base_entries + sim_entries
     tail_dts = eval_dates[-120:] if len(eval_dates) > 120 else eval_dates
     bench_curve: list[dict[str, Any]] = []
+    bench_curve_shielded: list[dict[str, Any]] = []
     base_vals = {
         e["curve_key"]: max(1e-6, float(e["nav"].loc[tail_dts[0]]))
         for e in all_entries
     }
+    sh_base_vals = {
+        e["curve_key"]: max(1e-6, float(e["shielded_nav"].loc[tail_dts[0]]))
+        for e in all_entries
+    }
     for d in tail_dts:
         pt_c: dict[str, Any] = {"date": d}
+        pt_s: dict[str, Any] = {"date": d}
         for e in all_entries:
             ck = e["curve_key"]
             pt_c[ck] = round(float(e["nav"].loc[d]) / base_vals[ck], 4)
+            pt_s[ck] = round(float(e["shielded_nav"].loc[d]) / sh_base_vals[ck], 4)
         bench_curve.append(pt_c)
+        bench_curve_shielded.append(pt_s)
 
     payload: dict[str, Any] = {
-        "schema": "strategy_health_monitor/2",
+        "schema": "strategy_health_monitor/3",
         "generated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "latest_trade_date": latest_date,
         "window_days": len(eval_dates),
         "elapsed_sec": round(time.time() - t0, 2),
         "verdict": verdict,
+        "action_brief": action_brief,
+        "regime_matrix": regime_matrix,
         "market_style": {
             "summary": style_summary,
             "ar47_style_fit_score": ar47_style_fit,
@@ -1739,8 +2217,10 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         "shadow_bench": {
             "rows": bench_rows,
             "curve_120d": bench_curve,
+            "curve_120d_shielded": bench_curve_shielded,
             "categories": SHADOW_CATEGORY_META,
             "summary": bench_summary,
+            "diagnostics": diagnostics,
         },
         "defense_etf_13y_benchmark": DEFENSE_ETF_13Y_BENCHMARK,
     }
