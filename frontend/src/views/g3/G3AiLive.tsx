@@ -3,7 +3,6 @@ import { Link } from 'react-router-dom'
 import { Badge } from '@/components/catalyst/badge'
 import { Button } from '@/components/catalyst/button'
 import { Card, PageHeader } from '@/components/ui'
-import G3AiBusPanel from '@/views/g3/G3AiBusPanel'
 import {
   getG3AiBroadcasts,
   triggerG3AiBroadcastNow,
@@ -158,10 +157,8 @@ export default function G3AiLive() {
         </div>
       )}
 
-      {/* 主体双栏：左 7 列 = 10 分钟盘面总结滚动时间轴；右 5 列 = 在线 AI 参谋（常驻展开） */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <div className="xl:col-span-7">
-          <Card className="border-zinc-800 bg-zinc-950/85 p-4">
+      {/* 每 10 分钟盘面总结滚动时间轴（全宽单栏） */}
+      <Card className="border-zinc-800 bg-zinc-950/85 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 pb-2.5">
               <div className="flex items-center gap-2">
                 <span className="text-sm font-bold text-white">🕒 每 10 分钟盘面总结时间轴</span>
@@ -255,12 +252,6 @@ export default function G3AiLive() {
               )}
             </div>
           </Card>
-        </div>
-
-        <div className="xl:col-span-5">
-          <G3AiBusPanel alwaysExpanded />
-        </div>
-      </div>
     </div>
   )
 }
