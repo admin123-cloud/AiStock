@@ -26,6 +26,7 @@ import os
 import threading
 import time
 import urllib.request
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,196 @@ CACHE_TTL_SEC = 900.0
 
 B0_SAFE_BONDS = ("511260.SH", "511010.SH")
 B0_EXCLUDED_HK = frozenset({"513180.SH", "513050.SH", "159920.SZ"})
+
+SHADOW_CATEGORY_META: list[dict[str, str]] = [
+    {"key": "fundamental", "label": "基本面与价值"},
+    {"key": "momentum", "label": "趋势与动量"},
+    {"key": "reversal", "label": "反转与微盘弹性"},
+    {"key": "short_term", "label": "短线情绪与博弈"},
+]
+
+SHADOW_STRATEGY_SPECS: list[dict[str, Any]] = [
+    {
+        "id": "bench_core_lowvol",
+        "curve_key": "core",
+        "name": "替补 1 · 大中盘质量红利低波",
+        "category": "fundamental",
+        "category_label": "基本面与价值",
+        "rebal_every": 10,
+        "top_k": 8,
+        "buy_cost": 0.0010,
+        "sell_cost": 0.0015,
+        "fill_cash_on_shortage": False,
+        "color": "#38bdf8",
+        "exec_model": "10日调仓 · T+1开盘撮合 · 双边0.25%",
+        "desc": "PIT高ROE前35% + 近20日温和涨跌[-8%,+18%] + 站稳MA60 + 低波动Top8",
+    },
+    {
+        "id": "bench_garp_growth",
+        "curve_key": "garp",
+        "name": "替补 2 · 业绩高增趋势(GARP)",
+        "category": "fundamental",
+        "category_label": "基本面与价值",
+        "rebal_every": 5,
+        "top_k": 8,
+        "buy_cost": 0.0010,
+        "sell_cost": 0.0015,
+        "fill_cash_on_shortage": False,
+        "color": "#10b981",
+        "exec_model": "5日调仓 · T+1开盘撮合 · 双边0.25%",
+        "desc": "净利YoY>=25% + 营收YoY>=15% + MA20>MA60多头 + 高ROE/增速复合Top8",
+    },
+    {
+        "id": "bench_value_turnaround",
+        "curve_key": "value_turn",
+        "name": "替补 3 · 低估值困境反转",
+        "category": "fundamental",
+        "category_label": "基本面与价值",
+        "rebal_every": 10,
+        "top_k": 8,
+        "buy_cost": 0.0010,
+        "sell_cost": 0.0015,
+        "fill_cash_on_shortage": False,
+        "color": "#14b8a6",
+        "exec_model": "10日调仓 · T+1开盘撮合 · 双边0.25%",
+        "desc": "盈利正且PE代理最低35% + 单季净利环比改善>0 + 60日滞涨低吸Top8",
+    },
+    {
+        "id": "bench_pead_gap",
+        "curve_key": "pead",
+        "name": "替补 4 · 财报超预期跳空(PEAD)",
+        "category": "fundamental",
+        "category_label": "基本面与价值",
+        "rebal_every": 3,
+        "top_k": 6,
+        "buy_cost": 0.0015,
+        "sell_cost": 0.0020,
+        "fill_cash_on_shortage": True,
+        "color": "#84cc16",
+        "exec_model": "3日调仓 · 缺信号留现金 · 双边0.35%",
+        "desc": "公告后5日内 + 净利YoY或QoQ>=25% + 放量高开承接不破(反应不足效应)",
+    },
+    {
+        "id": "bench_inst_trend",
+        "curve_key": "inst_trend",
+        "name": "替补 5 · 机构均线多头趋势",
+        "category": "momentum",
+        "category_label": "趋势与动量",
+        "rebal_every": 5,
+        "top_k": 8,
+        "buy_cost": 0.0010,
+        "sell_cost": 0.0015,
+        "fill_cash_on_shortage": False,
+        "color": "#6366f1",
+        "exec_model": "5日调仓 · T+1开盘撮合 · 双边0.25%",
+        "desc": "流通市值中位数以上 + MA20>MA60 + 20日稳步上涨[2%,25%] + 换手平稳",
+    },
+    {
+        "id": "bench_high_breakout",
+        "curve_key": "breakout",
+        "name": "替补 6 · 60日新高放量突破",
+        "category": "momentum",
+        "category_label": "趋势与动量",
+        "rebal_every": 5,
+        "top_k": 8,
+        "buy_cost": 0.0010,
+        "sell_cost": 0.0015,
+        "fill_cash_on_shortage": False,
+        "color": "#ec4899",
+        "exec_model": "5日调仓 · T+1开盘撮合 · 双边0.25%",
+        "desc": "收盘贴近/突破60日新高 + 5日/20日量比>=1.2 + 剔除一字板与短期暴涨透支",
+    },
+    {
+        "id": "bench_sector_leader",
+        "curve_key": "sector_lead",
+        "name": "替补 7 · 强行业轮动龙头跟随",
+        "category": "momentum",
+        "category_label": "趋势与动量",
+        "rebal_every": 5,
+        "top_k": 8,
+        "buy_cost": 0.0010,
+        "sell_cost": 0.0015,
+        "fill_cash_on_shortage": False,
+        "color": "#f97316",
+        "exec_model": "5日调仓 · T+1开盘撮合 · 双边0.25%",
+        "desc": "近20日全市场最强Top5行业内，取站上MA20且成交额前50%的行业领涨龙",
+    },
+    {
+        "id": "bench_rev_smart",
+        "curve_key": "rev",
+        "name": "替补 8 · 中小盘缩量锁筹反转",
+        "category": "reversal",
+        "category_label": "反转与微盘弹性",
+        "rebal_every": 5,
+        "top_k": 8,
+        "buy_cost": 0.0010,
+        "sell_cost": 0.0015,
+        "fill_cash_on_shortage": False,
+        "color": "#a855f7",
+        "exec_model": "5日调仓 · T+1开盘撮合 · 双边0.25%",
+        "desc": "SmartMoney隔夜吸筹/日内洗盘 + 5日缩量背离 + 低换手波动",
+    },
+    {
+        "id": "bench_micro_cap",
+        "curve_key": "micro_cap",
+        "name": "替补 9 · 小微盘纯弹性轮动",
+        "category": "reversal",
+        "category_label": "反转与微盘弹性",
+        "rebal_every": 5,
+        "top_k": 12,
+        "buy_cost": 0.0010,
+        "sell_cost": 0.0015,
+        "fill_cash_on_shortage": False,
+        "color": "#eab308",
+        "exec_model": "5日调仓 · 12只分散 · 双边0.25%",
+        "desc": "盈利为正 + 流通市值最小20%分位 + 剔除僵尸流动性与短期暴涨 + 12股分散",
+    },
+    {
+        "id": "bench_oversold_bounce",
+        "curve_key": "oversold",
+        "name": "替补 10 · 超跌急杀乖离反弹",
+        "category": "reversal",
+        "category_label": "反转与微盘弹性",
+        "rebal_every": 3,
+        "top_k": 8,
+        "buy_cost": 0.0010,
+        "sell_cost": 0.0015,
+        "fill_cash_on_shortage": True,
+        "color": "#06b6d4",
+        "exec_model": "3日调仓 · 缺信号留现金 · 双边0.25%",
+        "desc": "盈利为正 + 跌破MA20>=10% + 5日急跌>=7% + 缩量止跌(恐慌过度均值回归)",
+    },
+    {
+        "id": "bench_first_board_relay",
+        "curve_key": "first_board",
+        "name": "替补 11 · 首板换手弱转强",
+        "category": "short_term",
+        "category_label": "短线情绪与博弈",
+        "rebal_every": 1,
+        "top_k": 5,
+        "buy_cost": 0.0020,
+        "sell_cost": 0.0025,
+        "fill_cash_on_shortage": True,
+        "color": "#fb7185",
+        "exec_model": "日频 · 剔次日一字 · 开盘买 · 双边0.45%",
+        "desc": "非一字首板(换手4%~28%/成交>=8千万) + 严格跳过次日一字涨停按T+1开盘买入",
+    },
+    {
+        "id": "bench_leader_pullback",
+        "curve_key": "leader_pb",
+        "name": "替补 12 · 强势高标断板低吸",
+        "category": "short_term",
+        "category_label": "短线情绪与博弈",
+        "rebal_every": 2,
+        "top_k": 6,
+        "buy_cost": 0.0020,
+        "sell_cost": 0.0025,
+        "fill_cash_on_shortage": True,
+        "color": "#f43f5e",
+        "exec_model": "2日调仓 · 缺信号留现金 · 双边0.45%",
+        "desc": "近10日>=2次涨停龙头 + 当日断板缩量分歧[-8%,+1.5%] + 站稳MA20博二波",
+    },
+]
 
 # 2026-11-28 14 年东财后复权(fqt=2)同口径 13 年实算静态对照档案（永久供页面参考）
 DEFENSE_ETF_13Y_BENCHMARK: list[dict[str, Any]] = [
@@ -430,6 +621,386 @@ def evaluate_overall_health_verdict(
     }
 
 
+def select_shadow_candidates(strategy_id: str, pool: pd.DataFrame) -> list[str]:
+    """按战法规则对当日可交易截面排序，返回候选股票 code 列表（最多 top_k*3 只供一字板递补）。"""
+    if pool.empty:
+        return []
+
+    def _top_codes(sub: pd.DataFrame, score: pd.Series, limit: int = 30) -> list[str]:
+        if sub.empty:
+            return []
+        sc = pd.to_numeric(score, errors="coerce").fillna(-1e9)
+        top_idx = sc.nlargest(min(limit, len(sub))).index
+        return sub.loc[top_idx, "code"].astype(str).tolist()
+
+    liq = pool[pool["amt_20d"] >= 30_000_000.0] if strategy_id != "bench_micro_cap" else pool[pool["amt_20d"] >= 20_000_000.0]
+    if liq.empty:
+        return []
+
+    if strategy_id == "bench_core_lowvol":
+        roe_rk = liq["roe_pct"].rank(pct=True)
+        sub = liq[
+            (liq["net_profit"].fillna(0) > 0)
+            & (roe_rk >= 0.65)
+            & (liq["ret_20d"].between(-0.08, 0.18))
+            & (liq["adj_c"] > liq["ma60"])
+        ]
+        sc = (
+            0.45 * (-sub["vol_20d"]).rank(pct=True)
+            + 0.35 * sub["roe_pct"].rank(pct=True)
+            + 0.20 * sub["net_profit_yoy_pct"].rank(pct=True).fillna(0.5)
+        )
+        return _top_codes(sub, sc, 24)
+
+    if strategy_id == "bench_garp_growth":
+        sub = liq[
+            (liq["net_profit"].fillna(0) > 0)
+            & (liq["net_profit_yoy_pct"].fillna(-999) >= 25.0)
+            & (liq["revenue_yoy_pct"].fillna(-999) >= 15.0)
+            & (liq["adj_c"] > liq["ma20"])
+            & (liq["ma20"] > liq["ma60"])
+        ]
+        sc = (
+            0.40 * sub["net_profit_yoy_pct"].rank(pct=True)
+            + 0.30 * sub["roe_pct"].rank(pct=True).fillna(0.5)
+            + 0.30 * sub["ret_20d"].rank(pct=True).fillna(0.5)
+        )
+        return _top_codes(sub, sc, 24)
+
+    if strategy_id == "bench_value_turnaround":
+        pe_ok = liq["pe_proxy"].notna() & (liq["pe_proxy"] > 0) & (liq["pe_proxy"] <= 80.0)
+        if pe_ok.sum() < 30:
+            return []
+        pe_cut = liq.loc[pe_ok, "pe_proxy"].quantile(0.35)
+        sub = liq[
+            pe_ok
+            & (liq["net_profit"].fillna(0) > 0)
+            & (liq["pe_proxy"] <= pe_cut)
+            & (liq["net_profit_qoq_pct"].fillna(-999) > 0.0)
+            & (liq["ret_60d"].fillna(999) <= 0.10)
+            & (liq["ret_5d"].fillna(-999) >= -0.06)
+        ]
+        sc = (
+            0.40 * (-sub["pe_proxy"]).rank(pct=True)
+            + 0.35 * sub["net_profit_qoq_pct"].rank(pct=True)
+            + 0.25 * (-sub["vol_20d"]).rank(pct=True).fillna(0.5)
+        )
+        return _top_codes(sub, sc, 24)
+
+    if strategy_id == "bench_pead_gap":
+        sub = liq[
+            (liq["days_since_notice"].fillna(999).between(0, 5))
+            & ((liq["net_profit_yoy_pct"].fillna(-999) >= 25.0) | (liq["net_profit_qoq_pct"].fillna(-999) >= 25.0))
+            & (liq["ov_1d"].fillna(-999) >= 0.01)
+            & (liq["close"] >= liq["open"] * 0.985)
+            & (liq["vol_ratio_5_20"].fillna(0) >= 1.1)
+        ]
+        sc = (
+            0.45 * sub["ov_1d"].rank(pct=True)
+            + 0.35 * sub["net_profit_yoy_pct"].rank(pct=True).fillna(0.5)
+            + 0.20 * sub["vol_ratio_5_20"].rank(pct=True)
+        )
+        return _top_codes(sub, sc, 18)
+
+    if strategy_id == "bench_inst_trend":
+        mv_med = liq["circ_mv"].median()
+        turn_cut = liq["turn_std_20d"].quantile(0.70)
+        sub = liq[
+            (liq["circ_mv"].fillna(0) >= mv_med)
+            & (liq["net_profit"].fillna(0) > 0)
+            & (liq["adj_c"] > liq["ma20"])
+            & (liq["ma20"] > liq["ma60"])
+            & (liq["ret_20d"].between(0.02, 0.25))
+            & (liq["turn_std_20d"].fillna(999) <= turn_cut)
+        ]
+        sc = (
+            0.40 * (-sub["vol_20d"]).rank(pct=True).fillna(0.5)
+            + 0.35 * sub["ret_20d"].rank(pct=True)
+            + 0.25 * sub["roe_pct"].rank(pct=True).fillna(0.5)
+        )
+        return _top_codes(sub, sc, 24)
+
+    if strategy_id == "bench_high_breakout":
+        sub = liq[
+            (liq["high_60d"].notna())
+            & (liq["adj_c"] >= liq["high_60d"] * 0.985)
+            & (liq["vol_ratio_5_20"].fillna(0) >= 1.2)
+            & (liq["ret_5d"].fillna(999) <= 0.20)
+            & (liq["is_one_word_up"] == 0)
+        ]
+        sc = (
+            0.45 * sub["vol_ratio_5_20"].rank(pct=True)
+            + 0.35 * sub["ret_20d"].rank(pct=True).fillna(0.5)
+            + 0.20 * (-sub["corr_pv_5d"]).rank(pct=True).fillna(0.5)
+        )
+        return _top_codes(sub, sc, 24)
+
+    if strategy_id == "bench_sector_leader":
+        sub_ind = liq[
+            (liq["ind_rank_20d"].fillna(999) <= 5)
+            & (liq["adj_c"] > liq["ma20"])
+            & (liq["ret_5d"].fillna(999) <= 0.20)
+        ].copy()
+        if sub_ind.empty:
+            return []
+        ind_amt_med = sub_ind.groupby("industry")["amt_20d"].transform("median")
+        sub = sub_ind[sub_ind["amt_20d"] >= ind_amt_med]
+        sc = (
+            0.45 * sub["ret_20d"].rank(pct=True).fillna(0.5)
+            + 0.35 * sub["amt_20d"].rank(pct=True)
+            + 0.20 * (-sub["ind_rank_20d"]).rank(pct=True)
+        )
+        return _top_codes(sub, sc, 24)
+
+    if strategy_id == "bench_rev_smart":
+        turn_cut = liq["turn_std_20d"].quantile(0.65)
+        sub = liq[
+            (liq["net_profit"].fillna(0) > 0)
+            & (liq["turn_std_20d"].fillna(999) <= turn_cut)
+            & (liq["ret_20d"].between(-0.18, 0.10))
+        ]
+        sc = (
+            0.40 * (sub["ov_20d"].fillna(0) - sub["id_20d"].fillna(0)).rank(pct=True)
+            + 0.35 * (-sub["corr_pv_5d"]).rank(pct=True).fillna(0.5)
+            + 0.25 * (-sub["vol_20d"]).rank(pct=True).fillna(0.5)
+        )
+        return _top_codes(sub, sc, 24)
+
+    if strategy_id == "bench_micro_cap":
+        mv_s = liq["circ_mv"].dropna()
+        if len(mv_s) < 50:
+            return []
+        mv_cut = mv_s.quantile(0.20)
+        sub = liq[
+            (liq["net_profit"].fillna(0) > 0)
+            & (liq["circ_mv"].fillna(1e18) <= mv_cut)
+            & (liq["close"] <= 30.0)
+            & (liq["ret_20d"].fillna(999) <= 0.25)
+        ]
+        sc = (
+            0.60 * (-sub["circ_mv"]).rank(pct=True)
+            + 0.40 * (-sub["vol_20d"]).rank(pct=True).fillna(0.5)
+        )
+        return _top_codes(sub, sc, 36)
+
+    if strategy_id == "bench_oversold_bounce":
+        sub = liq[
+            (liq["net_profit"].fillna(0) > 0)
+            & (liq["ma20_bias"].fillna(999) <= -0.10)
+            & (liq["ret_5d"].fillna(999) <= -0.07)
+            & (liq["vol_ratio_5_20"].fillna(999) <= 1.05)
+            & (liq["r1"] >= -0.05)
+        ]
+        sc = (
+            0.50 * (-sub["ma20_bias"]).rank(pct=True)
+            + 0.30 * (-sub["vol_ratio_5_20"]).rank(pct=True)
+            + 0.20 * sub["roe_pct"].rank(pct=True).fillna(0.5)
+        )
+        return _top_codes(sub, sc, 24)
+
+    if strategy_id == "bench_first_board_relay":
+        tr_col = "eff_turnover_rate" if "eff_turnover_rate" in liq.columns else "turnover_rate"
+        sub = liq[
+            (liq["is_board_limit_up"] == 1)
+            & (liq["prev_limit_up"] == 0)
+            & (liq["is_one_word_up"] == 0)
+            & (liq[tr_col].between(4.0, 28.0))
+            & (liq["amount"] >= 80_000_000.0)
+        ]
+        sc = (
+            0.50 * sub["amount"].rank(pct=True)
+            + 0.30 * sub["ov_1d"].rank(pct=True).fillna(0.5)
+            + 0.20 * (-sub["circ_mv"]).rank(pct=True).fillna(0.5)
+        )
+        return _top_codes(sub, sc, 18)
+
+    if strategy_id == "bench_leader_pullback":
+        sub = liq[
+            (liq["lu_cnt_10d"].fillna(0) >= 2)
+            & (liq["is_board_limit_up"] == 0)
+            & (liq["r1"].between(-0.08, 0.015))
+            & (liq["adj_c"] >= liq["ma20"])
+            & (liq["volume"] < liq["prev_vol"].fillna(1e18) * 0.95)
+        ]
+        sc = (
+            0.45 * sub["lu_cnt_10d"].rank(pct=True)
+            + 0.35 * sub["amount"].rank(pct=True)
+            + 0.20 * (-sub["r1"]).rank(pct=True)
+        )
+        return _top_codes(sub, sc, 18)
+
+    return []
+
+
+def simulate_shadow_strategy_series(
+    by_dt: dict[str, pd.DataFrame],
+    eval_dates: list[str],
+    spec: dict[str, Any],
+    *,
+    nm_map: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """按统一公平物理尺子模拟单条替补战法的净值、换手与在仓天数。
+
+    规则：
+    - prev_dt 收盘选股，dt 日开盘按 T+1 可成交性撮合（跳过次日一字涨停/开盘封板，跌停卖不出顺延）；
+    - 老仓继续持有吃 Close-to-Close (`fwd_1d`)，新买入部分吃 Open-to-Close (`fwd_o2c_1d`)；
+    - 扣除真实单边买入/卖出换手费用；无信号或不足槽位时余量保持现金（0%收益）。
+    """
+    n = len(eval_dates)
+    if n < 2:
+        s_one = pd.Series(1.0, index=eval_dates, dtype=np.float64)
+        s_zero = pd.Series(0.0, index=eval_dates, dtype=np.float64)
+        return {
+            "nav": s_one,
+            "daily_rets": s_zero,
+            "avg_turnover_daily_pct": 0.0,
+            "active_days_pct": 0.0,
+            "latest_holdings": [],
+        }
+
+    top_k = max(1, int(spec["top_k"]))
+    rebal_every = max(1, int(spec["rebal_every"]))
+    buy_cost = float(spec["buy_cost"])
+    sell_cost = float(spec["sell_cost"])
+    fill_cash = bool(spec.get("fill_cash_on_shortage", False))
+
+    held_w: dict[str, float] = {}
+    days_since_rebal = rebal_every
+    daily_rets = [0.0]
+    turnovers: list[float] = []
+    active_days = 0
+    latest_picks_codes: list[str] = []
+    latest_names: dict[str, str] = dict(nm_map or {})
+
+    for i in range(1, n):
+        prev_dt = eval_dates[i - 1]
+        g_prev = by_dt.get(prev_dt)
+        if g_prev is None or g_prev.empty:
+            daily_rets.append(0.0)
+            turnovers.append(0.0)
+            days_since_rebal += 1
+            if sum(held_w.values()) > 1e-6:
+                active_days += 1
+            continue
+
+        # 提取 prev_dt 的行情查表字典
+        codes_arr = g_prev["code"].astype(str).tolist()
+        fwd1_arr = g_prev["fwd_1d"].fillna(0.0).tolist()
+        o2c_arr = g_prev["fwd_o2c_1d"].fillna(0.0).tolist()
+        cnb_arr = g_prev["cannot_buy_next"].fillna(0).tolist()
+        cns_arr = g_prev["cannot_sell_next"].fillna(0).tolist()
+        if "name" in g_prev.columns:
+            for c_s, nm_s in zip(codes_arr, g_prev["name"].astype(str).tolist()):
+                latest_names.setdefault(c_s, nm_s)
+
+        row_map = {
+            c_s: (float(f1), float(o2c), int(nb) == 1, int(ns) == 1)
+            for c_s, f1, o2c, nb, ns in zip(codes_arr, fwd1_arr, o2c_arr, cnb_arr, cns_arr)
+        }
+
+        if days_since_rebal >= rebal_every:
+            cands = select_shadow_candidates(str(spec["id"]), g_prev)
+            # 1. 保留跌停封死卖不出的老仓
+            locked_w: dict[str, float] = {}
+            for hc, hw in held_w.items():
+                info = row_map.get(hc)
+                if info is not None and info[3] and hw > 1e-9:
+                    locked_w[hc] = hw
+
+            # 2. 筛选最终目标持仓名单（优先保留仍在候选池内的老仓，其余跳过次日买不进）
+            cand_set = set(cands[:top_k])
+            picked_new: list[str] = []
+            for hc in held_w:
+                if hc in cand_set and hc not in locked_w and len(locked_w) + len(picked_new) < top_k:
+                    picked_new.append(hc)
+            for cc in cands:
+                if len(locked_w) + len(picked_new) >= top_k:
+                    break
+                if cc in locked_w or cc in picked_new:
+                    continue
+                info = row_map.get(cc)
+                if info is None or info[2]:  # 次日一字涨停或不可买，跳过并顺延递补
+                    continue
+                picked_new.append(cc)
+
+            target_w: dict[str, float] = dict(locked_w)
+            rem_cap = max(0.0, 1.0 - sum(locked_w.values()))
+            if picked_new and rem_cap > 1e-6:
+                total_cnt = len(locked_w) + len(picked_new)
+                if fill_cash or total_cnt < min(3, top_k):
+                    each_w = min(1.0 / top_k, rem_cap / len(picked_new))
+                else:
+                    each_w = rem_cap / len(picked_new)
+                for pc in picked_new:
+                    target_w[pc] = each_w
+
+            # 3. 核算老仓继续持有 vs 新买 vs 卖出换手及成本
+            gross_ret = 0.0
+            buy_to = 0.0
+            sell_to = 0.0
+            for c_all in set(held_w) | set(target_w):
+                old_w = held_w.get(c_all, 0.0)
+                new_w = target_w.get(c_all, 0.0)
+                f1, o2c, _, _ = row_map.get(c_all, (0.0, 0.0, False, False))
+                if new_w > old_w:
+                    gross_ret += old_w * f1 + (new_w - old_w) * o2c
+                    buy_to += new_w - old_w
+                else:
+                    gross_ret += new_w * f1
+                    sell_to += old_w - new_w
+
+            net_ret = gross_ret - (buy_to * buy_cost + sell_to * sell_cost)
+            held_w = target_w
+            days_since_rebal = 1
+            turnovers.append(0.5 * (buy_to + sell_to))
+            if target_w:
+                latest_picks_codes = list(target_w.keys())
+        else:
+            net_ret = sum(
+                hw * row_map.get(hc, (0.0, 0.0, False, False))[0]
+                for hc, hw in held_w.items()
+            )
+            days_since_rebal += 1
+            turnovers.append(0.0)
+
+        if sum(held_w.values()) > 1e-6:
+            active_days += 1
+        daily_rets.append(float(max(-0.50, min(0.50, net_ret))))
+
+    # 尝试使用最新交易日收盘截面刷新最新示例持仓（若无信号则回退最近持仓）
+    last_dt = eval_dates[-1]
+    g_last = by_dt.get(last_dt)
+    display_codes: list[str] = []
+    if g_last is not None and not g_last.empty:
+        if "name" in g_last.columns:
+            for c_s, nm_s in zip(g_last["code"].astype(str).tolist(), g_last["name"].astype(str).tolist()):
+                latest_names.setdefault(c_s, nm_s)
+        cands_last = select_shadow_candidates(str(spec["id"]), g_last)
+        display_codes = cands_last[: min(5, top_k)]
+    if not display_codes:
+        display_codes = list(held_w.keys())[:5] or latest_picks_codes[:5]
+
+    latest_holdings = [
+        {
+            "code": c.split(".")[0],
+            "ts_code": c,
+            "name": latest_names.get(c, c),
+            "weight_pct": round((1.0 / max(1, top_k)) * 100.0 if fill_cash else (100.0 / max(1, min(top_k, len(display_codes)))), 1),
+        }
+        for c in display_codes
+    ]
+
+    r_ser = pd.Series(daily_rets, index=eval_dates, dtype=np.float64)
+    nav_ser = (1.0 + r_ser).cumprod()
+    return {
+        "nav": nav_ser,
+        "daily_rets": r_ser,
+        "avg_turnover_daily_pct": round(float(np.mean(turnovers) * 100.0), 2) if turnovers else 0.0,
+        "active_days_pct": round(active_days / max(1, n - 1) * 100.0, 1),
+        "latest_holdings": latest_holdings,
+    }
+
+
 def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, Any]:
     """构建并返回 AiStock 市场风格显微镜 + AR4.7 策略生命体征心电图 + 模拟替补席完整报告。"""
     now = time.time()
@@ -443,7 +1014,7 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
                 age = now - snap_p.stat().st_mtime
                 if age < 3600.0 * 4:
                     cached = json.loads(snap_p.read_text(encoding="utf-8"))
-                    if isinstance(cached, dict) and cached.get("schema") == "strategy_health_monitor/1":
+                    if isinstance(cached, dict) and cached.get("schema") == "strategy_health_monitor/2":
                         with _CACHE_LOCK:
                             _MEM_CACHE["payload"] = cached
                             _MEM_CACHE["expires_at"] = now + CACHE_TTL_SEC
@@ -459,7 +1030,7 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     kd = _ch_query_df(
         f"""
         SELECT code, toString(trade_date) AS trade_date,
-               toFloat32(open) AS open, toFloat32(close) AS close,
+               toFloat32(open) AS open, toFloat32(high) AS high, toFloat32(low) AS low, toFloat32(close) AS close,
                toFloat32(change_pct) AS change_pct,
                toFloat32(turnover_rate) AS turnover_rate,
                toFloat32(amplitude) AS amplitude,
@@ -481,6 +1052,21 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     stk_names = _ch_query_df("SELECT code, any(name) AS name FROM stock.stocks GROUP BY code", timeout=20)
     nm_map = dict(zip(stk_names["code"].astype(str), stk_names["name"].astype(str)))
 
+    try:
+        ind_df = _ch_query_df(
+            """
+            SELECT ss.stock_code AS code, any(s.name) AS industry
+            FROM stock.sector_stocks ss
+            INNER JOIN stock.sectors s ON ss.sector_code = s.code
+            WHERE s.type = 'industry' AND length(s.name) > 0
+            GROUP BY ss.stock_code
+            """,
+            timeout=20,
+        )
+        ind_map = dict(zip(ind_df["code"].astype(str), ind_df["industry"].astype(str))) if not ind_df.empty else {}
+    except Exception:
+        ind_map = {}
+
     etf_raw = _ch_query_df(
         f"""
         SELECT code, name, asset_class, toString(trade_date) AS trade_date, open, close
@@ -492,10 +1078,24 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         timeout=30,
     )
 
+    try:
+        div_df = _ch_query_df(
+            f"""
+            SELECT code, toString(ex_dividend_date) AS ex_date,
+                   sum(bonus_per_10) AS bonus_per_10, sum(cash_per_10) AS cash_per_10
+            FROM stock.stock_dividend_events FINAL
+            WHERE ex_dividend_date >= '{since_dt}'
+            GROUP BY code, ex_date
+            """,
+            timeout=20,
+        )
+    except Exception:
+        div_df = pd.DataFrame()
+
     fin_raw = _ch_query_df(
         f"""
         SELECT code, toString(notice_date) AS notice_date, toString(report_date) AS report_date,
-               roe_pct, net_profit_yoy_pct, revenue_yoy_pct, net_profit
+               roe_pct, net_profit_yoy_pct, net_profit_qoq_pct, revenue_yoy_pct, gross_margin_pct, basic_eps, net_profit
         FROM stock.stock_financial_disclosure FINAL
         WHERE notice_date >= '{fin_since}' AND notice_date > report_date
         ORDER BY code, notice_date, report_date
@@ -503,41 +1103,124 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         timeout=30,
     )
 
-    # 2. 向量化计算全市场因果特征（利用 ClickHouse change_pct 还原复权收益，防除权日跳空失真）
-    kd["name"] = kd["code"].astype(str).map(nm_map).fillna(kd["code"].astype(str))
+    # 2. 向量化计算全市场因果特征（利用 stock_dividend_events 因果除权，避免历史 change_pct 字段污染）
+    kd["code"] = kd["code"].astype(str)
+    kd["name"] = kd["code"].map(nm_map).fillna(kd["code"])
+    kd["industry"] = kd["code"].map(ind_map).fillna("未分类")
     kd = kd[~kd["name"].str.contains("ST|退", case=False, regex=True)].copy()
     kd = kd.sort_values(["code", "trade_date"]).reset_index(drop=True)
 
-    kd["r1"] = (kd["change_pct"].astype(np.float64) / 100.0).clip(-0.22, 0.22).fillna(0.0)
+    g_pre = kd.groupby("code", sort=False)
+    kd["prev_c"] = g_pre["close"].shift(1)
+    kd["listed_days"] = g_pre.cumcount() + 1
+
+    if not div_df.empty:
+        div_agg = div_df.groupby(["code", "ex_date"], as_index=False).agg(
+            bonus_per_10=("bonus_per_10", "sum"),
+            cash_per_10=("cash_per_10", "sum"),
+        )
+        tmp_div = kd[["code", "trade_date", "prev_c"]].merge(
+            div_agg, left_on=["code", "trade_date"], right_on=["code", "ex_date"], how="left"
+        )
+        b10 = tmp_div["bonus_per_10"].fillna(0.0).to_numpy(dtype=np.float64)
+        c10 = tmp_div["cash_per_10"].fillna(0.0).to_numpy(dtype=np.float64)
+        pc_arr = tmp_div["prev_c"].fillna(0.0).to_numpy(dtype=np.float64)
+        valid_div = ((b10 > 0.0) | (c10 > 0.0)) & (pc_arr > 0.0)
+        d_mult = np.ones(len(kd), dtype=np.float64)
+        p_ex = np.maximum((pc_arr[valid_div] - c10[valid_div] / 10.0) / (1.0 + b10[valid_div] / 10.0), pc_arr[valid_div] * 0.15)
+        d_mult[valid_div] = np.clip(pc_arr[valid_div] / p_ex, 0.5, 5.0)
+        kd["_dmult"] = d_mult
+        kd["adj_factor"] = kd.groupby("code", sort=False)["_dmult"].cumprod()
+        kd.drop(columns=["_dmult"], inplace=True)
+    else:
+        kd["adj_factor"] = 1.0
+
+    kd["adj_c"] = kd["close"].astype(np.float64) * kd["adj_factor"]
+    g_code = kd.groupby("code", sort=False)
+    adj_prev_c = g_code["adj_c"].shift(1)
+    raw_r1 = np.where(adj_prev_c > 0, kd["adj_c"] / adj_prev_c - 1.0, 0.0)
+    kd["r1"] = pd.Series(raw_r1, index=kd.index).fillna(0.0).clip(-0.22, 0.22)
     kd["_cl"] = np.log1p(kd["r1"]).groupby(kd["code"], sort=False).cumsum()
-    kd["adj_c"] = np.exp(kd["_cl"])
     g_code = kd.groupby("code", sort=False)
 
     kd["ret_5d"] = np.expm1(kd["_cl"] - g_code["_cl"].shift(5))
     kd["ret_20d"] = np.expm1(kd["_cl"] - g_code["_cl"].shift(20))
+    kd["ret_60d"] = np.expm1(kd["_cl"] - g_code["_cl"].shift(60))
     kd["fwd_5d"] = np.expm1(g_code["_cl"].shift(-5) - kd["_cl"]).clip(-0.45, 0.85)
     kd["fwd_1d"] = g_code["r1"].shift(-1)
-    kd["ma20"] = g_code["adj_c"].transform(lambda s: s.rolling(20, min_periods=15).mean())
-    kd["ma60"] = g_code["adj_c"].transform(lambda s: s.rolling(60, min_periods=40).mean())
-    kd["vol_20d"] = g_code["r1"].transform(lambda s: s.rolling(20, min_periods=15).std())
-    kd["amt_20d"] = g_code["amount"].transform(lambda s: s.rolling(20, min_periods=10).mean())
-    kd["turn_std_20d"] = g_code["turnover_rate"].transform(lambda s: s.rolling(20, min_periods=15).std())
-    kd["prev_c"] = g_code["close"].shift(1)
+
+    kd["ma20"] = g_code["adj_c"].rolling(20, min_periods=15).mean().reset_index(level=0, drop=True)
+    kd["ma60"] = g_code["adj_c"].rolling(60, min_periods=40).mean().reset_index(level=0, drop=True)
+    kd["high_60d"] = g_code["adj_c"].rolling(60, min_periods=30).max().reset_index(level=0, drop=True)
+    kd["ma20_bias"] = np.where(kd["ma20"] > 0, kd["adj_c"] / kd["ma20"] - 1.0, np.nan)
+    kd["vol_20d"] = g_code["r1"].rolling(20, min_periods=15).std().reset_index(level=0, drop=True)
+    kd["amt_20d"] = g_code["amount"].rolling(20, min_periods=10).mean().reset_index(level=0, drop=True)
+    kd["vol_ma5"] = g_code["volume"].rolling(5, min_periods=3).mean().reset_index(level=0, drop=True)
+    kd["vol_ma20"] = g_code["volume"].rolling(20, min_periods=10).mean().reset_index(level=0, drop=True)
+    kd["vol_ratio_5_20"] = kd["vol_ma5"] / kd["vol_ma20"].clip(lower=1.0)
+    kd["prev_vol"] = g_code["volume"].shift(1)
+
     kd["ov_1d"] = (kd["open"] / kd["prev_c"] - 1.0).clip(-0.15, 0.15)
     kd["id_1d"] = (kd["close"] / kd["open"] - 1.0).clip(-0.15, 0.15)
-    kd["ov_20d"] = g_code["ov_1d"].transform(lambda s: s.rolling(20, min_periods=12).sum())
-    kd["id_20d"] = g_code["id_1d"].transform(lambda s: s.rolling(20, min_periods=12).sum())
-    # 5 日量价相关性（AR4.7 白盒 & 锁筹核心因子）
-    kd["corr_pv_5d"] = (
-        kd.groupby("code", sort=False)[["adj_c", "volume"]]
-        .rolling(5, min_periods=4)
-        .corr()
-        .unstack()["adj_c"]["volume"]
-        .reset_index(level=0, drop=True)
+    kd["ov_20d"] = g_code["ov_1d"].rolling(20, min_periods=12).sum().reset_index(level=0, drop=True)
+    kd["id_20d"] = g_code["id_1d"].rolling(20, min_periods=12).sum().reset_index(level=0, drop=True)
+
+    # 极速向量化 5 日量价相关性
+    kd["_xy"] = kd["adj_c"] * kd["volume"].astype(np.float64)
+    kd["_xx"] = kd["adj_c"] * kd["adj_c"]
+    kd["_yy"] = kd["volume"].astype(np.float64) ** 2
+    g_pv = kd.groupby("code", sort=False)
+    mx = g_pv["adj_c"].rolling(5, min_periods=4).mean().reset_index(level=0, drop=True)
+    my = g_pv["volume"].rolling(5, min_periods=4).mean().reset_index(level=0, drop=True)
+    mxy = g_pv["_xy"].rolling(5, min_periods=4).mean().reset_index(level=0, drop=True)
+    mxx = g_pv["_xx"].rolling(5, min_periods=4).mean().reset_index(level=0, drop=True)
+    myy = g_pv["_yy"].rolling(5, min_periods=4).mean().reset_index(level=0, drop=True)
+    cov_pv = mxy - mx * my
+    den_pv = np.sqrt((mxx - mx * mx).clip(lower=0.0) * (myy - my * my).clip(lower=0.0))
+    kd["corr_pv_5d"] = np.where(den_pv > 1e-12, (cov_pv / den_pv).clip(-1.0, 1.0), np.nan)
+    kd.drop(columns=["_xy", "_xx", "_yy"], inplace=True)
+
+    # 流通市值与有效换手率（当近期 turnover_rate 未同步为 0 时，利用因果复权股本 ffill 精确补齐）
+    raw_circ_mv = np.where(kd["turnover_rate"] > 0.01, kd["amount"] / (kd["turnover_rate"] / 100.0), np.nan)
+    kd["_adj_sh"] = np.where(kd["adj_c"] > 0, raw_circ_mv / kd["adj_c"], np.nan)
+    adj_sh_ff = kd.groupby("code", sort=False)["_adj_sh"].ffill()
+    kd["circ_mv"] = np.where(np.isfinite(raw_circ_mv), raw_circ_mv, adj_sh_ff * kd["adj_c"])
+    kd.drop(columns=["_adj_sh"], inplace=True)
+    kd["eff_turnover_rate"] = np.where(
+        kd["turnover_rate"] > 0.01,
+        kd["turnover_rate"].astype(np.float64),
+        np.where(kd["circ_mv"] > 0, kd["amount"] / kd["circ_mv"] * 100.0, np.nan),
     )
-    kd["circ_mv"] = np.where(kd["turnover_rate"] > 0.01, kd["amount"] / (kd["turnover_rate"] / 100.0), np.nan)
+    kd["turn_std_20d"] = kd.groupby("code", sort=False)["eff_turnover_rate"].rolling(20, min_periods=15).std().reset_index(level=0, drop=True)
+
+    is_20pct = kd["code"].str.startswith("30") | kd["code"].str.startswith("68")
+    kd["limit_pct"] = np.where(is_20pct, 0.195, 0.095)
     kd["is_limit_up"] = (kd["r1"] >= 0.095).astype(np.int8)
+    kd["is_board_limit_up"] = (kd["r1"] >= kd["limit_pct"]).astype(np.int8)
+    kd["is_one_word_up"] = ((kd["r1"] >= kd["limit_pct"]) & (kd["open"] >= kd["high"] * 0.999)).astype(np.int8)
+    g_code = kd.groupby("code", sort=False)
+    kd["prev_limit_up"] = g_code["is_board_limit_up"].shift(1).fillna(0).astype(np.int8)
+    kd["lu_cnt_10d"] = g_code["is_board_limit_up"].rolling(10, min_periods=1).sum().reset_index(level=0, drop=True)
     kd["is_ma_bull"] = ((kd["adj_c"] > kd["ma20"]) & (kd["ma20"] > kd["ma60"])).astype(np.int8)
+
+    # T+1 真实可成交与开盘买点收益（彻底杜绝收盘涨停高开幻觉）
+    next_open = g_code["open"].shift(-1)
+    next_high = g_code["high"].shift(-1)
+    next_low = g_code["low"].shift(-1)
+    next_close = g_code["close"].shift(-1)
+    next_adj_f = g_code["adj_factor"].shift(-1)
+    next_r1 = g_code["r1"].shift(-1)
+    next_open_adj = next_open.astype(np.float64) * next_adj_f
+    next_open_ret = np.where(kd["adj_c"] > 0, next_open_adj / kd["adj_c"] - 1.0, 0.0)
+    kd["cannot_buy_next"] = (
+        next_open.isna()
+        | (next_open <= 0)
+        | (next_open_ret >= (kd["limit_pct"] - 0.005))
+        | ((next_high <= next_low * 1.0005) & (next_r1 >= kd["limit_pct"]))
+    ).astype(np.int8)
+    kd["cannot_sell_next"] = ((next_high <= next_low * 1.0005) & (next_r1 <= -kd["limit_pct"])).astype(np.int8)
+    raw_o2c = np.where(next_open > 0, next_close / next_open - 1.0, 0.0)
+    kd["fwd_o2c_1d"] = pd.Series(raw_o2c, index=kd.index).fillna(0.0).clip(-0.22, 0.22)
 
     # PIT 财报严格按 notice_date <= trade_date 向后对齐（零未来泄露）
     if not fin_raw.empty:
@@ -547,19 +1230,40 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             .copy()
         )
         fin_clean["td_dt"] = pd.to_datetime(fin_clean["notice_date"])
+        fin_clean["notice_dt"] = fin_clean["td_dt"]
         kd["td_dt"] = pd.to_datetime(kd["trade_date"])
         kd = pd.merge_asof(
             kd.sort_values("td_dt"),
-            fin_clean[["code", "td_dt", "roe_pct", "net_profit_yoy_pct", "revenue_yoy_pct", "net_profit"]].sort_values("td_dt"),
+            fin_clean[
+                [
+                    "code",
+                    "td_dt",
+                    "notice_dt",
+                    "roe_pct",
+                    "net_profit_yoy_pct",
+                    "net_profit_qoq_pct",
+                    "revenue_yoy_pct",
+                    "gross_margin_pct",
+                    "basic_eps",
+                    "net_profit",
+                ]
+            ].sort_values("td_dt"),
             on="td_dt",
             by="code",
             direction="backward",
         )
+        kd["days_since_notice"] = (kd["td_dt"] - kd["notice_dt"]).dt.days
     else:
         kd["roe_pct"] = np.nan
         kd["net_profit_yoy_pct"] = np.nan
+        kd["net_profit_qoq_pct"] = np.nan
         kd["revenue_yoy_pct"] = np.nan
+        kd["gross_margin_pct"] = np.nan
+        kd["basic_eps"] = np.nan
         kd["net_profit"] = np.nan
+        kd["days_since_notice"] = np.nan
+
+    kd["pe_proxy"] = np.where((kd["basic_eps"].fillna(0) > 0) & (kd["close"] > 0), kd["close"] / kd["basic_eps"], np.nan)
 
     all_dates = sorted(kd["trade_date"].astype(str).unique().tolist())
     eval_dates = all_dates[-250:] if len(all_dates) > 250 else all_dates
@@ -570,30 +1274,36 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     ar47_nohk_nav, ar47_nohk_holdings = _simulate_etf_defense_series(etf_raw, eval_dates, mode="ar47_no_hk")
     b0_daily_r = b0_nav.pct_change().fillna(0.0).to_dict()
 
-    # 4. 逐日计算 A(市场风格显微镜) + B1(滚动RankIC) + C(替补席影子日收益)
-    by_dt = {str(d): g for d, g in kd[kd["trade_date"].isin(eval_dates)].groupby("trade_date", sort=False)}
+    # 4. 逐日计算 A(市场风格显微镜) + B1(滚动RankIC)，并向量化注入行业 20 日动量排名
+    kd_eval = kd[(kd["trade_date"].isin(eval_dates)) & (kd["listed_days"] >= 20)].copy()
+    ind_base = kd_eval[(kd_eval["industry"] != "未分类") & (kd_eval["amt_20d"] >= 30_000_000.0)]
+    if not ind_base.empty:
+        ind_stats = (
+            ind_base.groupby(["trade_date", "industry"], sort=False)
+            .agg(ind_ret_20d=("ret_20d", "mean"), ind_cnt=("code", "count"))
+            .reset_index()
+        )
+        ind_stats = ind_stats[ind_stats["ind_cnt"] >= 5].copy()
+        ind_stats["ind_rank_20d"] = ind_stats.groupby("trade_date")["ind_ret_20d"].rank(ascending=False, method="min")
+        kd_eval = kd_eval.merge(ind_stats[["trade_date", "industry", "ind_rank_20d"]], on=["trade_date", "industry"], how="left")
+    else:
+        kd_eval["ind_rank_20d"] = np.nan
+
+    by_dt = {str(d): g for d, g in kd_eval.groupby("trade_date", sort=False)}
     style_rows: list[dict[str, Any]] = []
     ic_rows: list[dict[str, Any]] = []
-
-    # 两条正交模拟替补席日收益（严格 T-1 选 Top 8 低换手缓冲 / 等权 -> T 日收益，反映纯粹策略风格生命力）
-    bench_core_rets: list[float] = []
-    bench_rev_rets: list[float] = []
     eq_mkt_rets: list[float] = []
 
     for dt in eval_dates:
         g = by_dt.get(dt)
         if g is None or len(g) < 200:
             eq_mkt_rets.append(0.0)
-            bench_core_rets.append(0.0)
-            bench_rev_rets.append(0.0)
             continue
 
         # 过滤活跃可交易池（成交额 >= 3000 万）
         liq = g[(g["amt_20d"] >= 30_000_000.0) & (g["fwd_1d"].notna())].copy()
         if len(liq) < 150:
             eq_mkt_rets.append(0.0)
-            bench_core_rets.append(0.0)
-            bench_rev_rets.append(0.0)
             continue
 
         mkt_r = float(liq["fwd_1d"].mean())
@@ -642,34 +1352,6 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             # 用 rank().corr() 计算 Spearman RankIC（纯 NumPy 零 scipy 依赖，适配生产容器精简镜像）
             ic_val = _safe_float(valid_ic["ar47_proxy_score"].rank().corr(valid_ic["fwd_5d"].rank()), 0.0)
             ic_rows.append({"date": dt, "ic_5d": ic_val})
-
-        # (C) 两条正交替补影子日收益（扣除合理低换手日均摩擦 0.03%）
-        # 替补 1：大中盘质量红利低波（AR5.0-Core 风格：高ROE + 低波 + 盈利 > 0 + 非暴涨）
-        core_pool = liq[
-            (liq["net_profit"].fillna(0) > 0)
-            & (liq["roe_pct"].rank(pct=True) >= 0.65)
-            & (liq["ret_20d"].between(-0.08, 0.18))
-            & (liq["adj_c"] > liq["ma60"])
-        ]
-        if len(core_pool) >= 8:
-            c_sc = 0.45 * (-core_pool["vol_20d"]).rank(pct=True) + 0.35 * core_pool["roe_pct"].rank(pct=True) + 0.20 * core_pool["net_profit_yoy_pct"].rank(pct=True).fillna(0.5)
-            picks_c = core_pool.loc[c_sc.nlargest(8).index]
-            bench_core_rets.append(float(picks_c["fwd_1d"].mean()) - 0.0003)
-        else:
-            bench_core_rets.append(float(b0_daily_r.get(dt, 0.0)))
-
-        # 替补 2：中小盘缩量锁筹反转（SmartMoney 隔夜吸筹 - 日内洗盘 + 缩量背离 + 剔除高换手爆炒）
-        rev_pool = liq[
-            (liq["net_profit"].fillna(0) > 0)
-            & (liq["turn_std_20d"].rank(pct=True) <= 0.65)
-            & (liq["ret_20d"].between(-0.18, 0.10))
-        ]
-        if len(rev_pool) >= 8:
-            r_sc = 0.40 * (rev_pool["ov_20d"].fillna(0) - rev_pool["id_20d"].fillna(0)).rank(pct=True) + 0.35 * (-rev_pool["corr_pv_5d"]).rank(pct=True).fillna(0.5) + 0.25 * (-rev_pool["vol_20d"]).rank(pct=True)
-            picks_r = rev_pool.loc[r_sc.nlargest(8).index]
-            bench_rev_rets.append(float(picks_r["fwd_1d"].mean()) - 0.0004)
-        else:
-            bench_rev_rets.append(float(b0_daily_r.get(dt, 0.0)))
 
     # 汇总 A. 市场风格显微镜
     st_df = pd.DataFrame(style_rows)
@@ -845,72 +1527,184 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         slip_light=str(slip_stats.get("light") or "unknown"),
     )
 
-    # 汇总 C. 模拟替补席实时考场（近 250 日净值对比）
-    core_nav = pd.Series((1.0 + pd.Series(bench_core_rets)).cumprod().values, index=eval_dates)
-    rev_nav = pd.Series((1.0 + pd.Series(bench_rev_rets)).cumprod().values, index=eval_dates)
-    eq_nav = pd.Series((1.0 + pd.Series(eq_mkt_rets)).cumprod().values, index=eval_dates)
+    # 汇总 C. 模拟替补席实时考场（4 条基准 + 12 路 A 股主流正交战法，共 16 路近 250 日同台厮杀）
+    eq_aligned_rets = [0.0] + eq_mkt_rets[:-1] if len(eq_mkt_rets) >= 2 else [0.0] * len(eval_dates)
+    eq_nav = pd.Series((1.0 + pd.Series(eq_aligned_rets)).cumprod().values, index=eval_dates)
+    ar47_aligned = ar47_nav.reindex(eval_dates).ffill().bfill() if not ar47_nav.empty else b0_nav.copy()
+    ar48_daily_r = ar47_aligned.pct_change().fillna(0.0)
 
     # 将全部曲线统一归一化起点为 1.0（近 120 交易日对比曲线）
-    ar47_aligned = ar47_nav.reindex(eval_dates).ffill().bfill() if not ar47_nav.empty else b0_nav.copy()
-    bench_defs = [
-        ("b0_defense", "B0 跨资产低波防御池（逃生舱基准）", "0%个股 · 国债/黄金/红利/美股双均线 + 32%波动护栏", b0_nav, "baseline", b0_holdings),
-        ("ar47_nohk_etf", "AR4.7 剔港科防守ETF（对照版）", "0%个股 · 剔港科/中概 + 单MA20 + 5日轮动 + F3兜底", ar47_nohk_nav, "defense_alt", ar47_nohk_holdings),
-        ("ar47_live", "AR4.8 现役主力（AllVol_18%+CleanDual+冰点白盒）", "AllVol_18% 防守波动控仓 + CleanDual 成长趋势 + 极端冰点30m白盒", ar47_aligned, "active", []),
-        ("bench_core_lowvol", "替补 1 · 大中盘质量红利低波", "AR5.0-Core 风格 · PIT高ROE + 低波稳健 + MA60多头", core_nav, "bench", []),
-        ("bench_rev_smart", "替补 2 · 中小盘缩量锁筹反转", "SmartMoney 隔夜吸筹/日内洗盘 + 缩量背离 + 剔除高换手", rev_nav, "bench", []),
-        ("mkt_equal_weight", "全市场 A 股等权参照", "活跃可交易全市场等权平均表现", eq_nav, "market", []),
+    base_entries: list[dict[str, Any]] = [
+        {
+            "id": "ar47_live",
+            "curve_key": "ar47",
+            "name": "★ AR4.8 现役主力（AllVol_18%+CleanDual+冰点白盒）",
+            "desc": "AllVol_18% 防守波动控仓 + CleanDual 成长趋势 + 极端冰点30m白盒",
+            "role": "active",
+            "category": "active",
+            "category_label": "现役主力",
+            "rebal_every": 5,
+            "color": "#f59e0b",
+            "exec_model": "现役物理实盘口径",
+            "nav": ar47_aligned,
+            "daily_rets": ar48_daily_r,
+            "avg_turnover_daily_pct": None,
+            "active_days_pct": 100.0,
+            "current_holdings": [],
+        },
+        {
+            "id": "b0_defense",
+            "curve_key": "b0",
+            "name": "B0 跨资产低波防御池（逃生舱基准）",
+            "desc": "0%个股 · 国债/黄金/红利/美股双均线 + 32%波动护栏",
+            "role": "baseline",
+            "category": "baseline",
+            "category_label": "永恒防御标尺",
+            "rebal_every": 5,
+            "color": "#10b981",
+            "exec_model": "双均线+破线日频切国债",
+            "nav": b0_nav,
+            "daily_rets": b0_nav.pct_change().fillna(0.0),
+            "avg_turnover_daily_pct": None,
+            "active_days_pct": 100.0,
+            "current_holdings": b0_holdings,
+        },
+        {
+            "id": "ar47_nohk_etf",
+            "curve_key": "ar47_nohk",
+            "name": "AR4.7 剔港科防守ETF（对照版）",
+            "desc": "0%个股 · 剔港科/中概 + 单MA20 + 5日轮动 + F3兜底",
+            "role": "defense_alt",
+            "category": "defense_alt",
+            "category_label": "防御对照",
+            "rebal_every": 5,
+            "color": "#22d3ee",
+            "exec_model": "5日轮动 · 单边0.06%",
+            "nav": ar47_nohk_nav,
+            "daily_rets": ar47_nohk_nav.pct_change().fillna(0.0),
+            "avg_turnover_daily_pct": None,
+            "active_days_pct": 100.0,
+            "current_holdings": ar47_nohk_holdings,
+        },
+        {
+            "id": "mkt_equal_weight",
+            "curve_key": "eq",
+            "name": "全市场 A 股等权参照",
+            "desc": "活跃可交易全市场等权平均表现",
+            "role": "market",
+            "category": "market",
+            "category_label": "大盘参照",
+            "rebal_every": 1,
+            "color": "#71717a",
+            "exec_model": "全市场日频等权",
+            "nav": eq_nav,
+            "daily_rets": eq_nav.pct_change().fillna(0.0),
+            "avg_turnover_daily_pct": None,
+            "active_days_pct": 100.0,
+            "current_holdings": [],
+        },
     ]
 
+    sim_entries: list[dict[str, Any]] = []
+    for spec in SHADOW_STRATEGY_SPECS:
+        sim_res = simulate_shadow_strategy_series(by_dt, eval_dates, spec, nm_map=nm_map)
+        sim_entries.append({
+            "id": spec["id"],
+            "curve_key": spec["curve_key"],
+            "name": spec["name"],
+            "desc": spec["desc"],
+            "role": "bench",
+            "category": spec["category"],
+            "category_label": spec["category_label"],
+            "rebal_every": spec["rebal_every"],
+            "color": spec["color"],
+            "exec_model": spec["exec_model"],
+            "nav": sim_res["nav"],
+            "daily_rets": sim_res["daily_rets"],
+            "avg_turnover_daily_pct": sim_res["avg_turnover_daily_pct"],
+            "active_days_pct": sim_res["active_days_pct"],
+            "current_holdings": sim_res["latest_holdings"],
+        })
+
     b0_r60 = _nav_period_ret(b0_nav, 60) or 0.0
-    bench_rows: list[dict[str, Any]] = []
-    for bid, bname, bdesc, s_nav, role, holds in bench_defs:
+
+    def _build_bench_row(entry: dict[str, Any]) -> dict[str, Any]:
+        s_nav: pd.Series = entry["nav"]
+        d_ret: pd.Series = entry["daily_rets"]
         r20 = _nav_period_ret(s_nav, 20)
         r60 = _nav_period_ret(s_nav, 60)
         r120 = _nav_period_ret(s_nav, 120)
         r_all = round((float(s_nav.iloc[-1] / s_nav.iloc[0]) - 1.0) * 100.0, 2) if len(s_nav) >= 2 and float(s_nav.iloc[0]) > 0 else 0.0
         dd_all = _nav_max_dd(s_nav)
+        calmar_1y = round(r_all / max(0.5, dd_all), 2) if dd_all > 0 else (round(r_all, 2) if r_all > 0 else 0.0)
         exc_b0_60 = round(float(r60 - b0_r60), 2) if r60 is not None else None
+        corr_ar48 = round(_safe_float(d_ret.tail(120).corr(ar48_daily_r.tail(120)), 0.0), 2) if len(d_ret) >= 20 else None
         # 替补接棒资格：近 60 日跑赢 B0 >= +3% 且近 20 日为正
-        ready = bool(role == "bench" and exc_b0_60 is not None and exc_b0_60 >= 3.0 and (r20 or 0.0) > 0.0)
-        bench_rows.append({
-            "id": bid,
-            "name": bname,
-            "desc": bdesc,
-            "role": role,
+        ready = bool(entry["role"] == "bench" and exc_b0_60 is not None and exc_b0_60 >= 3.0 and (r20 or 0.0) > 0.0)
+        return {
+            "id": entry["id"],
+            "curve_key": entry["curve_key"],
+            "name": entry["name"],
+            "desc": entry["desc"],
+            "role": entry["role"],
+            "category": entry["category"],
+            "category_label": entry["category_label"],
+            "rebal_every": entry["rebal_every"],
+            "color": entry["color"],
+            "exec_model": entry["exec_model"],
             "ret_20d_pct": r20,
             "ret_60d_pct": r60,
             "ret_120d_pct": r120,
             "ret_1y_pct": r_all,
             "max_dd_1y_pct": dd_all,
+            "calmar_1y": calmar_1y,
             "excess_vs_b0_60d_pct": exc_b0_60,
+            "corr_with_ar48": corr_ar48,
+            "avg_turnover_daily_pct": entry["avg_turnover_daily_pct"],
+            "active_days_pct": entry["active_days_pct"],
             "ready_to_promote": ready,
-            "current_holdings": holds,
-        })
+            "current_holdings": entry["current_holdings"],
+        }
 
-    # 近 120 交易日替补席对比净值曲线
+    base_rows = [_build_bench_row(e) for e in base_entries]
+    sim_rows = [_build_bench_row(e) for e in sim_entries]
+    sim_rows.sort(key=lambda x: float(x["ret_60d_pct"] if x["ret_60d_pct"] is not None else -999.0), reverse=True)
+    bench_rows = base_rows + sim_rows
+
+    ready_rows = [r for r in sim_rows if r["ready_to_promote"]]
+    top_sim = sim_rows[0] if sim_rows else None
+    low_corr_cands = [
+        r for r in sim_rows
+        if (r["excess_vs_b0_60d_pct"] or -999.0) > 0.0 and (r["corr_with_ar48"] if r["corr_with_ar48"] is not None else 1.0) < 0.35
+    ]
+    low_corr_winner = low_corr_cands[0] if low_corr_cands else None
+    bench_summary = {
+        "total_bench_count": len(sim_rows),
+        "ready_count": len(ready_rows),
+        "top_60d_name": top_sim["name"] if top_sim else None,
+        "top_60d_ret_pct": top_sim["ret_60d_pct"] if top_sim else None,
+        "low_corr_winner_name": low_corr_winner["name"] if low_corr_winner else None,
+        "low_corr_winner_corr": low_corr_winner["corr_with_ar48"] if low_corr_winner else None,
+        "low_corr_winner_exc_pct": low_corr_winner["excess_vs_b0_60d_pct"] if low_corr_winner else None,
+    }
+
+    # 近 120 交易日替补席对比净值曲线（含全部 16 条）
+    all_entries = base_entries + sim_entries
     tail_dts = eval_dates[-120:] if len(eval_dates) > 120 else eval_dates
     bench_curve: list[dict[str, Any]] = []
     base_vals = {
-        "b0": float(b0_nav.loc[tail_dts[0]]),
-        "ar47_nohk": float(ar47_nohk_nav.loc[tail_dts[0]]),
-        "ar47": float(ar47_aligned.loc[tail_dts[0]]),
-        "core": float(core_nav.loc[tail_dts[0]]),
-        "rev": float(rev_nav.loc[tail_dts[0]]),
-        "eq": float(eq_nav.loc[tail_dts[0]]),
+        e["curve_key"]: max(1e-6, float(e["nav"].loc[tail_dts[0]]))
+        for e in all_entries
     }
     for d in tail_dts:
-        bench_curve.append({
-            "date": d,
-            "b0": round(float(b0_nav.loc[d]) / max(1e-6, base_vals["b0"]), 4),
-            "ar47_nohk": round(float(ar47_nohk_nav.loc[d]) / max(1e-6, base_vals["ar47_nohk"]), 4),
-            "ar47": round(float(ar47_aligned.loc[d]) / max(1e-6, base_vals["ar47"]), 4),
-            "core": round(float(core_nav.loc[d]) / max(1e-6, base_vals["core"]), 4),
-            "rev": round(float(rev_nav.loc[d]) / max(1e-6, base_vals["rev"]), 4),
-            "eq": round(float(eq_nav.loc[d]) / max(1e-6, base_vals["eq"]), 4),
-        })
+        pt_c: dict[str, Any] = {"date": d}
+        for e in all_entries:
+            ck = e["curve_key"]
+            pt_c[ck] = round(float(e["nav"].loc[d]) / base_vals[ck], 4)
+        bench_curve.append(pt_c)
 
     payload: dict[str, Any] = {
-        "schema": "strategy_health_monitor/1",
+        "schema": "strategy_health_monitor/2",
         "generated_at": datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S+08:00"),
         "latest_trade_date": latest_date,
         "window_days": len(eval_dates),
@@ -945,6 +1739,8 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         "shadow_bench": {
             "rows": bench_rows,
             "curve_120d": bench_curve,
+            "categories": SHADOW_CATEGORY_META,
+            "summary": bench_summary,
         },
         "defense_etf_13y_benchmark": DEFENSE_ETF_13Y_BENCHMARK,
     }

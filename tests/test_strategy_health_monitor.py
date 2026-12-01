@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import pandas as pd
 
+import pytest
+
 from services.mining.strategy_health_monitor import (
+    SHADOW_STRATEGY_SPECS,
     _simulate_etf_defense_series,
     compute_rolling_pf_stats,
     evaluate_overall_health_verdict,
+    simulate_shadow_strategy_series,
 )
 
 
@@ -64,3 +68,101 @@ def test_simulate_etf_defense_series_excludes_hk_and_respects_bond_fallback() ->
     assert len(nav) == len(dts)
     assert float(nav.iloc[-1]) > 1.0
     assert all(h["ts_code"] != "513180.SH" for h in holds)
+
+
+def _make_shadow_day_df(rows: list[dict]) -> pd.DataFrame:
+    defaults = {
+        "amt_20d": 1e8,
+        "amount": 1e8,
+        "volume": 1e6,
+        "prev_vol": 1.2e6,
+        "vol_ratio_5_20": 1.3,
+        "roe_pct": 15.0,
+        "net_profit": 1e8,
+        "net_profit_yoy_pct": 30.0,
+        "net_profit_qoq_pct": 10.0,
+        "revenue_yoy_pct": 20.0,
+        "pe_proxy": 15.0,
+        "days_since_notice": 2,
+        "ret_5d": 0.02,
+        "ret_20d": 0.08,
+        "ret_60d": 0.05,
+        "adj_c": 12.0,
+        "ma20": 11.0,
+        "ma60": 10.0,
+        "high_60d": 12.0,
+        "ma20_bias": 0.05,
+        "vol_20d": 0.02,
+        "turn_std_20d": 1.0,
+        "turnover_rate": 8.0,
+        "ov_1d": 0.02,
+        "ov_20d": 0.05,
+        "id_20d": 0.01,
+        "corr_pv_5d": -0.2,
+        "circ_mv": 5e9,
+        "open": 10.0,
+        "close": 10.5,
+        "r1": 0.10,
+        "is_board_limit_up": 1,
+        "prev_limit_up": 0,
+        "is_one_word_up": 0,
+        "lu_cnt_10d": 1,
+        "ind_rank_20d": 1.0,
+        "industry": "电子",
+        "cannot_buy_next": 0,
+        "cannot_sell_next": 0,
+        "fwd_1d": 0.05,
+        "fwd_o2c_1d": 0.02,
+    }
+    out = []
+    for r in rows:
+        item = dict(defaults)
+        item.update(r)
+        out.append(item)
+    return pd.DataFrame(out)
+
+
+def test_shadow_strategy_specs_complete_and_unique() -> None:
+    assert len(SHADOW_STRATEGY_SPECS) == 12
+    ids = [s["id"] for s in SHADOW_STRATEGY_SPECS]
+    ckeys = [s["curve_key"] for s in SHADOW_STRATEGY_SPECS]
+    assert len(set(ids)) == 12
+    assert len(set(ckeys)) == 12
+    assert "core" in ckeys and "rev" in ckeys
+
+
+def test_simulate_shadow_strategy_skips_one_word_and_uses_o2c_and_costs() -> None:
+    # 场景：Day 1 选股（仅考虑 bench_first_board_relay，top_k=5，fill_cash_on_shortage=True）
+    # 000001.SZ 成交额更大排第1，但次日一字板买不进(cannot_buy_next=1)，必须跳过；
+    # 000002.SZ 可买(cannot_buy_next=0)，且新买入只吃 fwd_o2c_1d=0.04（不偷吃跳空 fwd_1d=0.10）；
+    # 权重 1/5=0.20，买入手续费 0.0020 -> Day 2 净收益 = 0.20 * 0.04 - 0.20 * 0.0020 = 0.0076
+    spec = next(s for s in SHADOW_STRATEGY_SPECS if s["id"] == "bench_first_board_relay")
+    d1 = _make_shadow_day_df([
+        {"code": "000001.SZ", "name": "一字买不进", "amount": 5e8, "cannot_buy_next": 1, "fwd_1d": 0.10, "fwd_o2c_1d": 0.00},
+        {"code": "000002.SZ", "name": "可买真龙", "amount": 2e8, "cannot_buy_next": 0, "fwd_1d": 0.10, "fwd_o2c_1d": 0.04},
+    ])
+    # Day 2 无任何首板信号 -> 清仓 000002.SZ，卖出费 0.0025 * 0.20 = 0.0005，现金收益 0
+    d2 = _make_shadow_day_df([
+        {"code": "000002.SZ", "name": "可买真龙", "is_board_limit_up": 0, "r1": 0.01, "fwd_1d": 0.03, "fwd_o2c_1d": 0.01},
+    ])
+    d3 = d2.copy()
+
+    by_dt = {"2026-11-01": d1, "2026-11-02": d2, "2026-11-03": d3}
+    res = simulate_shadow_strategy_series(by_dt, ["2026-11-01", "2026-11-02", "2026-11-03"], spec)
+    rets = res["daily_rets"]
+    assert rets.iloc[0] == 0.0
+    assert rets.iloc[1] == pytest.approx(0.20 * 0.04 - 0.20 * 0.0020, abs=1e-9)
+    assert rets.iloc[2] == pytest.approx(-0.20 * 0.0025, abs=1e-9)
+    assert res["active_days_pct"] == pytest.approx(50.0, abs=1e-6)
+
+
+def test_simulate_shadow_strategy_keeps_cash_when_no_signal() -> None:
+    spec = next(s for s in SHADOW_STRATEGY_SPECS if s["id"] == "bench_oversold_bounce")
+    # 全部处于上涨多头，没有任何超跌信号 -> 保持空仓现金，净值恒为 1.0
+    d_empty_sig = _make_shadow_day_df([
+        {"code": "000001.SZ", "name": "强势股", "ma20_bias": 0.15, "ret_5d": 0.08},
+    ])
+    by_dt = {"2026-11-01": d_empty_sig, "2026-11-02": d_empty_sig, "2026-11-03": d_empty_sig}
+    res = simulate_shadow_strategy_series(by_dt, ["2026-11-01", "2026-11-02", "2026-11-03"], spec)
+    assert float(res["nav"].iloc[-1]) == pytest.approx(1.0, abs=1e-12)
+    assert res["active_days_pct"] == 0.0

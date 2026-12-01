@@ -2397,15 +2397,25 @@ export interface G3StrategyHealthReport {
   shadow_bench: {
     rows: Array<{
       id: string
+      curve_key?: string
       name: string
       desc: string
       role: 'baseline' | 'defense_alt' | 'active' | 'bench' | 'market' | string
+      category?: string
+      category_label?: string
+      rebal_every?: number
+      color?: string
+      exec_model?: string
       ret_20d_pct?: number | null
       ret_60d_pct?: number | null
       ret_120d_pct?: number | null
       ret_1y_pct: number
       max_dd_1y_pct: number
+      calmar_1y?: number | null
       excess_vs_b0_60d_pct?: number | null
+      corr_with_ar48?: number | null
+      avg_turnover_daily_pct?: number | null
+      active_days_pct?: number | null
       ready_to_promote: boolean
       current_holdings: Array<{ code: string; ts_code: string; name: string; weight_pct: number }>
     }>
@@ -2417,7 +2427,18 @@ export interface G3StrategyHealthReport {
       core: number
       rev: number
       eq: number
+      [key: string]: string | number
     }>
+    categories?: Array<{ key: string; label: string }>
+    summary?: {
+      total_bench_count: number
+      ready_count: number
+      top_60d_name?: string | null
+      top_60d_ret_pct?: number | null
+      low_corr_winner_name?: string | null
+      low_corr_winner_corr?: number | null
+      low_corr_winner_exc_pct?: number | null
+    }
   }
   defense_etf_13y_benchmark: Array<{
     id: string

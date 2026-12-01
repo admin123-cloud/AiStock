@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Badge } from '@/components/catalyst/badge'
 import { Button } from '@/components/catalyst/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/catalyst/table'
@@ -163,6 +163,10 @@ export default function G3StrategyHealth() {
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [chartView, setChartView] = useState<string>('top4')
+  const [tableFilter, setTableFilter] = useState<string>('all')
+  const [sortBy, setSortBy] = useState<string>('ret_60d_pct')
+  const [pinnedKeys, setPinnedKeys] = useState<string[]>([])
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -193,6 +197,82 @@ export default function G3StrategyHealth() {
   useEffect(() => {
     void load()
   }, [load])
+
+  const togglePinCurve = useCallback((ck?: string) => {
+    if (!ck) return
+    setPinnedKeys((prev) => (prev.includes(ck) ? prev.filter((k) => k !== ck) : [...prev, ck]))
+  }, [])
+
+  const chartLines = useMemo<LineDef[]>(() => {
+    const rows = data?.shadow_bench?.rows || []
+    if (rows.length === 0) return []
+    const baseKeys = new Set(['ar47', 'b0'])
+    const benchRows = rows
+      .filter((r) => r.role === 'bench')
+      .sort((a, b) => (b.ret_60d_pct ?? -999) - (a.ret_60d_pct ?? -999))
+    const selectedKeys = new Set<string>(baseKeys)
+
+    if (chartView === 'top4') {
+      benchRows.slice(0, 4).forEach((r) => {
+        if (r.curve_key) selectedKeys.add(r.curve_key)
+      })
+      selectedKeys.add('eq')
+    } else if (chartView === 'all') {
+      rows.forEach((r) => {
+        if (r.curve_key) selectedKeys.add(r.curve_key)
+      })
+    } else {
+      benchRows
+        .filter((r) => r.category === chartView)
+        .forEach((r) => {
+          if (r.curve_key) selectedKeys.add(r.curve_key)
+        })
+      selectedKeys.add('eq')
+    }
+
+    pinnedKeys.forEach((k) => selectedKeys.add(k))
+
+    const toLine = (r: (typeof rows)[number]): LineDef => {
+      const ck = r.curve_key || r.id
+      const isActive = r.role === 'active'
+      const isB0 = r.role === 'baseline'
+      const isDashed = r.role === 'defense_alt' || r.role === 'market'
+      return {
+        key: ck,
+        label: r.name,
+        color: r.color || '#38bdf8',
+        width: isActive ? 3.0 : isB0 ? 2.5 : isDashed ? 1.5 : 1.9,
+        dashed: isDashed,
+      }
+    }
+
+    return rows.filter((r) => selectedKeys.has(r.curve_key || r.id)).map(toLine)
+  }, [data, chartView, pinnedKeys])
+
+  const filteredRows = useMemo(() => {
+    const rows = data?.shadow_bench?.rows || []
+    const baseRows = rows.filter((r) => r.role !== 'bench')
+    let benchRows = rows.filter((r) => r.role === 'bench')
+
+    if (tableFilter === 'ready') {
+      benchRows = benchRows.filter((r) => r.ready_to_promote)
+    } else if (tableFilter !== 'all') {
+      benchRows = benchRows.filter((r) => r.category === tableFilter)
+    }
+
+    const numVal = (v?: number | null, fallback = -9999) => (v != null && Number.isFinite(v) ? v : fallback)
+    benchRows = [...benchRows].sort((a, b) => {
+      if (sortBy === 'ret_20d_pct') return numVal(b.ret_20d_pct) - numVal(a.ret_20d_pct)
+      if (sortBy === 'ret_1y_pct') return numVal(b.ret_1y_pct) - numVal(a.ret_1y_pct)
+      if (sortBy === 'calmar_1y') return numVal(b.calmar_1y) - numVal(a.calmar_1y)
+      if (sortBy === 'excess_vs_b0_60d_pct') return numVal(b.excess_vs_b0_60d_pct) - numVal(a.excess_vs_b0_60d_pct)
+      if (sortBy === 'max_dd_1y_pct') return numVal(a.max_dd_1y_pct, 9999) - numVal(b.max_dd_1y_pct, 9999)
+      if (sortBy === 'corr_with_ar48') return numVal(a.corr_with_ar48, 9999) - numVal(b.corr_with_ar48, 9999)
+      return numVal(b.ret_60d_pct) - numVal(a.ret_60d_pct)
+    })
+
+    return tableFilter === 'all' ? [...baseRows, ...benchRows] : benchRows
+  }, [data, tableFilter, sortBy])
 
   const verdictTone = data?.verdict.tone || 'zinc'
   const verdictBg =
@@ -472,90 +552,237 @@ export default function G3StrategyHealth() {
 
           {/* Section C: 模拟替补席实时考场 */}
           <section className="space-y-4">
-            <div>
-              <SectionTitle title="C. 模拟替补席实时考场（Live Shadow Bench · 零过拟合真未来追踪）" />
-              <p className="mt-1 text-xs text-zinc-400">
-                以 13 年零衰变的 B0 跨资产防守池为永恒标尺，实时同步记账现役 AR4.8 与正交风格替补，只有真未来持续跑赢 B0 才具接棒资格
-              </p>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <SectionTitle title="C. 模拟替补席实时考场（12 路 A 股主流战法 · 公平撮合斗兽场）" />
+                <p className="mt-1 text-xs text-zinc-400">
+                  全部采用「T+1 开盘可成交价（剔除一字涨停）+ 真实换手双边摩擦 + 无信号留现金」统一尺子，以 B0 为标尺同台厮杀
+                </p>
+              </div>
+              {data.shadow_bench.summary && (
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="rounded-lg border border-zinc-700 bg-zinc-900/80 px-2.5 py-1 text-zinc-300">
+                    同台战法 <strong className="text-zinc-100">{data.shadow_bench.summary.total_bench_count}</strong> 路
+                  </span>
+                  <span className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-2.5 py-1 text-emerald-300">
+                    达标可接棒 <strong>{data.shadow_bench.summary.ready_count}</strong> 路
+                  </span>
+                  {data.shadow_bench.summary.top_60d_name && (
+                    <span className="rounded-lg border border-amber-500/30 bg-amber-950/30 px-2.5 py-1 text-amber-200">
+                      60日领跑：<strong>{data.shadow_bench.summary.top_60d_name}</strong> ({fmtSigned(data.shadow_bench.summary.top_60d_ret_pct)})
+                    </span>
+                  )}
+                  {data.shadow_bench.summary.low_corr_winner_name && (
+                    <span className="rounded-lg border border-sky-500/30 bg-sky-950/30 px-2.5 py-1 text-sky-200">
+                      最佳低相关正交腿：<strong>{data.shadow_bench.summary.low_corr_winner_name}</strong> (相关 {data.shadow_bench.summary.low_corr_winner_corr?.toFixed(2)})
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
+
             <Card className="p-4">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {[
+                    { key: 'top4', label: 'Top4 领跑 + 基准' },
+                    { key: 'fundamental', label: '基本面与价值' },
+                    { key: 'momentum', label: '趋势与动量' },
+                    { key: 'reversal', label: '反转与微盘' },
+                    { key: 'short_term', label: '短线情绪博弈' },
+                    { key: 'all', label: '全量 16 路同台' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setChartView(tab.key)}
+                      className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                        chartView === tab.key
+                          ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                          : 'bg-zinc-800/70 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+                {pinnedKeys.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPinnedKeys([])}
+                    className="rounded bg-zinc-800 px-2 py-1 text-[11px] text-zinc-300 hover:bg-zinc-700"
+                  >
+                    清空叠加 ({pinnedKeys.length})
+                  </button>
+                )}
+              </div>
               <MultiLineSvgChart
                 data={data.shadow_bench.curve_120d as unknown as Array<Record<string, unknown>>}
                 xKey="date"
-                height={260}
+                height={280}
                 yDigits={2}
-                lines={[
-                  { key: 'ar47', label: '★ AR4.8 现役主力(AllVol_18%)', color: '#f59e0b', width: 3.0 },
-                  { key: 'b0', label: '🛡️ B0 跨资产低波防御逃生舱', color: '#10b981', width: 2.5 },
-                  { key: 'ar47_nohk', label: 'AR4.7 防守ETF(剔港科优化)', color: '#22d3ee', width: 1.8, dashed: true },
-                  { key: 'core', label: '替补1 · 大中盘质量红利低波', color: '#38bdf8', width: 1.8 },
-                  { key: 'rev', label: '替补2 · 中小盘缩量锁筹反转', color: '#a855f7', width: 1.8 },
-                  { key: 'eq', label: '全市场A股等权', color: '#71717a', width: 1.3, dashed: true },
-                ]}
+                lines={chartLines}
               />
             </Card>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { key: 'all', label: '全部战法' },
+                  { key: 'ready', label: '★ 达标可接棒' },
+                  { key: 'fundamental', label: '基本面与价值' },
+                  { key: 'momentum', label: '趋势与动量' },
+                  { key: 'reversal', label: '反转与微盘' },
+                  { key: 'short_term', label: '短线情绪博弈' },
+                ].map((f) => (
+                  <button
+                    key={f.key}
+                    type="button"
+                    onClick={() => setTableFilter(f.key)}
+                    className={`rounded-lg px-2.5 py-1 text-xs transition ${
+                      tableFilter === f.key
+                        ? 'bg-sky-500/20 text-sky-300 ring-1 ring-sky-500/40'
+                        : 'bg-zinc-900 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200'
+                    }`}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2 text-xs text-zinc-400">
+                <span>排行排序：</span>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-200 outline-none"
+                >
+                  <option value="ret_60d_pct">近 60 日收益 ↓</option>
+                  <option value="ret_20d_pct">近 20 日收益 ↓</option>
+                  <option value="ret_1y_pct">近 1 年累计 ↓</option>
+                  <option value="calmar_1y">近 1 年卡玛 ↓</option>
+                  <option value="excess_vs_b0_60d_pct">60 日超额 vs B0 ↓</option>
+                  <option value="max_dd_1y_pct">近 1 年回撤 ↑</option>
+                  <option value="corr_with_ar48">与 AR4.8 相关性 ↑</option>
+                </select>
+              </div>
+            </div>
 
             <Card className="overflow-hidden">
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>策略 / 影子角色</TableHead>
+                    <TableHead>风格维度</TableHead>
                     <TableHead className="text-right">近20日</TableHead>
                     <TableHead className="text-right">近60日</TableHead>
                     <TableHead className="text-right">近120日</TableHead>
-                    <TableHead className="text-right">近1年累计</TableHead>
+                    <TableHead className="text-right">近1年 / 卡玛</TableHead>
                     <TableHead className="text-right">近1年回撤</TableHead>
                     <TableHead className="text-right">60日超额 vs B0</TableHead>
-                    <TableHead>状态 / 接棒资格</TableHead>
+                    <TableHead className="text-right">AR4.8相关性</TableHead>
+                    <TableHead className="text-right">日换手 / 在仓</TableHead>
+                    <TableHead>状态 / 操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {data.shadow_bench.rows.map((r) => (
-                    <TableRow key={r.id}>
-                      <TableCell>
-                        <div className="font-medium text-zinc-100">{r.name}</div>
-                        <div className="text-[11px] text-zinc-500">{r.desc}</div>
-                        {r.current_holdings.length > 0 && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {r.current_holdings.map((h) => (
-                              <span key={h.ts_code} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-emerald-300">
-                                {h.name} {h.weight_pct}%
-                              </span>
-                            ))}
+                  {filteredRows.map((r) => {
+                    const ck = r.curve_key || r.id
+                    const isPinned = pinnedKeys.includes(ck)
+                    const lowCorr = r.role === 'bench' && r.corr_with_ar48 != null && r.corr_with_ar48 < 0.35
+                    return (
+                      <TableRow key={r.id}>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            {r.color && (
+                              <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: r.color }} />
+                            )}
+                            <span className="font-medium text-zinc-100">{r.name}</span>
                           </div>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right font-mono text-xs">{fmtSigned(r.ret_20d_pct)}</TableCell>
-                      <TableCell className="text-right font-mono text-xs">{fmtSigned(r.ret_60d_pct)}</TableCell>
-                      <TableCell className="text-right font-mono text-xs">{fmtSigned(r.ret_120d_pct)}</TableCell>
-                      <TableCell className="text-right font-mono text-xs font-semibold">{fmtSigned(r.ret_1y_pct)}</TableCell>
-                      <TableCell className="text-right font-mono text-xs text-rose-300">{r.max_dd_1y_pct.toFixed(1)}%</TableCell>
-                      <TableCell
-                        className={`text-right font-mono text-xs font-semibold ${
-                          (r.excess_vs_b0_60d_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {fmtSigned(r.excess_vs_b0_60d_pct)}
-                      </TableCell>
-                      <TableCell>
-                        {r.role === 'active' ? (
-                          <Badge color="amber">现役主力</Badge>
-                        ) : r.role === 'baseline' ? (
-                          <Badge color="emerald">永恒防御基准</Badge>
-                        ) : r.role === 'defense_alt' ? (
-                          <Badge color="sky">高收益防御对照</Badge>
-                        ) : r.role === 'bench' ? (
-                          r.ready_to_promote ? (
-                            <Badge color="emerald">★ 达标可接棒</Badge>
+                          <div className="mt-0.5 text-[11px] text-zinc-400">{r.desc}</div>
+                          {r.exec_model && <div className="text-[10px] text-zinc-500">{r.exec_model}</div>}
+                          {r.current_holdings.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {r.current_holdings.map((h) => (
+                                <span key={h.ts_code} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                  {h.name} {h.weight_pct}%
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-xs text-zinc-300">
+                          <span className="rounded bg-zinc-800/80 px-2 py-0.5 text-[11px]">{r.category_label || r.role}</span>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs">{fmtSigned(r.ret_20d_pct)}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">{fmtSigned(r.ret_60d_pct)}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">{fmtSigned(r.ret_120d_pct)}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          <div className="font-semibold">{fmtSigned(r.ret_1y_pct)}</div>
+                          {r.calmar_1y != null && <div className="text-[10px] text-zinc-500">Calmar {r.calmar_1y.toFixed(2)}</div>}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs text-rose-300">{r.max_dd_1y_pct.toFixed(1)}%</TableCell>
+                        <TableCell
+                          className={`text-right font-mono text-xs font-semibold ${
+                            (r.excess_vs_b0_60d_pct ?? 0) >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {fmtSigned(r.excess_vs_b0_60d_pct)}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          {r.corr_with_ar48 != null ? (
+                            <span className={lowCorr ? 'font-semibold text-emerald-400' : 'text-zinc-300'}>
+                              {r.corr_with_ar48.toFixed(2)}
+                              {lowCorr ? ' 正交' : ''}
+                            </span>
                           ) : (
-                            <Badge color="zinc">替补观察中</Badge>
-                          )
-                        ) : (
-                          <Badge color="zinc">大盘参照</Badge>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
+                            '—'
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-[11px] text-zinc-400">
+                          {r.avg_turnover_daily_pct != null ? (
+                            <div>
+                              <div>{r.avg_turnover_daily_pct.toFixed(1)}%</div>
+                              <div className="text-[10px] text-zinc-500">仓 {r.active_days_pct?.toFixed(0) ?? '—'}%</div>
+                            </div>
+                          ) : (
+                            '—'
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-col items-start gap-1">
+                            {r.role === 'active' ? (
+                              <Badge color="amber">现役主力</Badge>
+                            ) : r.role === 'baseline' ? (
+                              <Badge color="emerald">永恒防御基准</Badge>
+                            ) : r.role === 'defense_alt' ? (
+                              <Badge color="sky">高收益防御对照</Badge>
+                            ) : r.role === 'bench' ? (
+                              r.ready_to_promote ? (
+                                <Badge color="emerald">★ 达标可接棒</Badge>
+                              ) : (
+                                <Badge color="zinc">替补观察中</Badge>
+                              )
+                            ) : (
+                              <Badge color="zinc">大盘参照</Badge>
+                            )}
+                            {r.role === 'bench' && (
+                              <button
+                                type="button"
+                                onClick={() => togglePinCurve(ck)}
+                                className={`rounded px-1.5 py-0.5 text-[10px] transition ${
+                                  isPinned
+                                    ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/40'
+                                    : 'bg-zinc-800 text-zinc-400 hover:bg-zinc-700 hover:text-zinc-200'
+                                }`}
+                              >
+                                {isPinned ? '✓ 已叠加' : '+ 叠加对比'}
+                              </button>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
                 </TableBody>
               </Table>
             </Card>
