@@ -795,3 +795,128 @@ def test_phase2_executor_open_gate_panic_only_e2e(monkeypatch) -> None:
     lock_posts = [pl["lock_state"] for r, pl in posted if r == "/qmt/state" and "lock_state" in pl]
     assert lock_posts and lock_posts[-1]["target_codes"] == [] and lock_posts[-1]["last_panic_exit_date"] == "2026-12-09"
 
+
+def test_panic_only_native_zero_socket_zero_fileread_and_e2e(monkeypatch, tmp_path) -> None:
+    """严格 AST 审计纯内置执行器：零网络(urllib/socket/http)、零 open('r*') 读盘、GBK 兼容、实盘冰点完整闭环。"""
+    import ast
+    import datetime as dt_mod
+    import importlib.util
+    import subprocess
+    import pandas as pd
+
+    native_path = Path(__file__).resolve().parent / "qmt_panic_only_native.py"
+    raw = native_path.read_bytes()
+    assert raw.startswith(b"#coding:gbk")
+    text = raw.decode("gbk", errors="strict")
+
+    tree = ast.parse(text)
+    imported = set()
+    read_open_calls = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            imported.add(node.module.split(".")[0])
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "open":
+            mode_arg = node.args[1].value if len(node.args) >= 2 and isinstance(node.args[1], ast.Constant) else "r"
+            if "w" not in str(mode_arg) and "a" not in str(mode_arg):
+                read_open_calls += 1
+
+    assert not (imported & {"urllib", "socket", "http", "requests", "xtquant"}), f"发现违禁网络/xtquant模块: {imported}"
+    assert read_open_calls == 0, "QMT v2.1.19 禁止任何 open('r*') 读盘调用"
+
+    if QMT_PYTHONW.is_file():
+        res = subprocess.run([str(QMT_PYTHONW), "-m", "py_compile", str(native_path)], capture_output=True, text=True, timeout=15)
+        assert res.returncode == 0, f"QMT pythonw 编译失败: {res.stderr}"
+
+    spec = importlib.util.spec_from_file_location("qmt_panic_only_native_test", native_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.DRY_RUN is True and mod.ARM_LIVE_TRADING is False
+
+    now_holder = {"ts": 1796090000.0}  # 2026-12-01 09:53 工作日
+
+    class _FakeDt(dt_mod.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return dt_mod.datetime.fromtimestamp(now_holder["ts"])
+
+    pass_calls = []
+    broker_state = {"available": 20000.0, "holdings": {}, "orders": [], "deals": []}
+    breadth_ctrl = {"t1_above": 30, "cur_above": 30}  # 30/60 = 50%
+
+    def _fake_detail(acct, atype, dtype):
+        if dtype == "ACCOUNT":
+            return [SimpleNamespace(m_dBalance=20000.0, m_dAvailable=broker_state["available"], m_dAssetBalance=20000.0)]
+        if dtype == "POSITION":
+            return [SimpleNamespace(m_strInstrumentID=k.split(".")[0], m_strExchangeID=k.split(".")[1], m_nVolume=v["volume"], m_nCanUseVolume=v["can_use"], m_dOpenPrice=v["open_price"], m_dLastPrice=v.get("last_price", 2.50)) for k, v in broker_state["holdings"].items()]
+        return broker_state["orders"] if dtype == "ORDER" else broker_state["deals"]
+
+    def _fake_pass(op, ot, acct, code, pt, lp, shares, sn, qt, remark, ctx):
+        pass_calls.append({"op": op, "code": code, "shares": shares, "remark": remark})
+
+    tick_ctrl = {"cyb": 1.0, "zz1000": 1.0, "etf_px": 2.50}
+
+    class _Ctx(object):
+        do_back_test = False
+        def is_last_bar(self): return True
+        def set_account(self, a): pass
+        def set_universe(self, u): pass
+        def run_time(self, *a): pass
+        def get_stock_list_in_sector(self, name): return [f"{600000+i}.SH" for i in range(60)]
+        def get_market_data_ex(self, fields, stock_code=None, period="1d", count=25, **kw):
+            if period == "30m":
+                return {c: pd.DataFrame({"open": [2000.0], "close": [2030.0]}) for c in (stock_code or [])}
+            out = {}
+            for idx_i, c in enumerate(stock_code or []):
+                t1_c = 12.0 if idx_i < breadth_ctrl["t1_above"] else 8.0
+                cur_c = 12.0 if idx_i < breadth_ctrl["cur_above"] else 8.0
+                out[c] = pd.DataFrame({"close": [10.0] * 21 + [t1_c, cur_c]}, index=[f"202611{i:02d}" for i in range(1, 23)] + [dt_mod.datetime.fromtimestamp(now_holder["ts"]).strftime("%Y%m%d")])
+            return out
+        def get_full_tick(self, codes):
+            return {
+                "399006.SZ": {"lastPrice": 100.0 * (1.0 + tick_ctrl["cyb"] / 100.0), "lastClose": 100.0},
+                "000852.SH": {"lastPrice": 100.0 * (1.0 + tick_ctrl["zz1000"] / 100.0), "lastClose": 100.0},
+                "159915.SZ": {"lastPrice": tick_ctrl["etf_px"]},
+                "512100.SH": {"lastPrice": tick_ctrl["etf_px"]},
+            }
+
+    hb_file = tmp_path / "hb.json"
+    snap_file = tmp_path / "snap.json"
+    monkeypatch.setattr(mod.datetime, "datetime", _FakeDt)
+    monkeypatch.setattr(mod, "ACCOUNT_ID", "8890729932")
+    monkeypatch.setattr(mod, "DRY_RUN", False)
+    monkeypatch.setattr(mod, "ARM_LIVE_TRADING", True)
+    monkeypatch.setattr(mod, "HEARTBEAT_FILE", str(hb_file))
+    monkeypatch.setattr(mod, "SNAPSHOT_FILE", str(snap_file))
+    monkeypatch.setattr(mod, "get_trade_detail_data", _fake_detail, raising=False)
+    monkeypatch.setattr(mod, "passorder", _fake_pass, raising=False)
+
+    ctx = _Ctx()
+    mod.init(ctx)
+
+    # 1. 正常市宽度 50% (>18%) -> 100% 空仓休眠，仅写出 standby_cash 心跳
+    mod.run_native_tick(ctx, trigger_source="t1")
+    assert pass_calls == []
+    hb_doc = json.loads(hb_file.read_text(encoding="utf-8"))
+    assert hb_doc["status"] == "standby_cash" and hb_doc["balance"] == 20000.0
+
+    # 2. 次日 10:35 T-1 宽度 10% (<=18%) + 双创 30m 双阳均涨 +1.0% -> 自动买入 159915.SZ + 512100.SH
+    now_holder["ts"] += 86400.0 + 3000.0  # ~10:43
+    breadth_ctrl["t1_above"] = 6
+    breadth_ctrl["cur_above"] = 6
+    mod.run_native_tick(ctx, trigger_source="t2_panic")
+    assert len(pass_calls) == 2 and sorted([c["code"] for c in pass_calls]) == ["159915.SZ", "512100.SH"]
+
+    # 3. 持仓次日触发宽度回升 >=38% -> 清仓回 100% 现金并入冷却
+    broker_state["holdings"] = {
+        "159915.SZ": {"volume": 4000, "can_use": 4000, "open_price": 2.50, "last_price": 2.55},
+        "512100.SH": {"volume": 3900, "can_use": 3900, "open_price": 2.50, "last_price": 2.55},
+    }
+    now_holder["ts"] += 86400.0
+    breadth_ctrl["cur_above"] = 25  # 25/60 = 41.7% >= 38%
+    mod.run_native_tick(ctx, trigger_source="t3_exit")
+    assert len([c for c in pass_calls if c["op"] == 24]) == 2
+
+

@@ -68,3 +68,15 @@ F:\python3.10\python.EXE -m research.qmt_auto.qmt_local_bridge_stub --serve --po
 2. 建议首日用小额测试资金观察首个真实买单/撤单/成交回报：
    - 若 `588000.SH` 因无科创板权限被柜台拒单，`orderError_callback` 会触发微信+QQ邮箱双通道告警；此时将 `EXCLUDE_588_ETF = True`（或在 `qmt_runtime_config.json` 中设置）即可自动剔除并改买其余宽基。
    - **紧急熔断**：点击 QMT `停止` 策略，或将 `ARM_LIVE_TRADING = False` 重新编译保存即可瞬间切断发单。
+
+---
+
+## 路线 A（国金 QMT v2.1.19 实盘强制零网络版）：`qmt_panic_only_native.py`
+
+> **关键发现（2026-12-01 实盘阻断复盘）**：国金 QMT v2.1.19 在**实盘**模式下会启用 `CStrategyTradeManager::onIllegalIPFind` 强封策略进程内任意本地/外部 Socket（含 `127.0.0.1:8791` / `127.0.0.1:3000`，触发即全停运行中策略并弹窗阻断），同时沙箱禁用所有 `open(..., "r*")` 读盘操作（抛出 `PermissionError: Foribdden FileIO`），仅允许出站 `open(..., "wb") + os.replace` 遥测落盘。
+
+因此，作为 `acct1` 极值补充备用资金的 **`panic_only` 实盘入口**请使用纯内置零网络版 [qmt_panic_only_native.py](file:///F:/Aistock/code/research/qmt_auto/qmt_panic_only_native.py)：
+
+1. **零网络 / 零读盘**：仅依赖 QMT 内置 `ContextInfo` 行情与账户回调（`get_stock_list_in_sector("沪深300")`、`get_market_data_ex`、`get_trade_detail_data`、`passorder`），可与 `:8791` 宿主机桥接服务通过只写心跳 `qmt_heartbeat.json` 单向汇报状态。
+2. **交易纪律（`panic_only`）**：常态 100% 现金待命（`STANDBY_CASH`）；仅当 `T-1 沪深300收红占比 <= 18%` 且盘中 `10:30~14:50` 期间 `399006.SZ` / `000852.SH` 30m 反转满足 `>= +0.80%` 时，才等权买入 `159915.SZ` / `512100.SH`；出场严格执行 `-6%` 止损 / `+12%` 止盈 / 满 `5` 日 / 广度修复 `>= 38%` 与 `2` 日冷却锁。
+3. **Git 安全默认**：仓库内保持 `DRY_RUN = True`、`ARM_LIVE_TRADING = False`、`ACCOUNT_ID = ""`；实盘运行副本在 QMT 本地策略目录中单独打开双锁。
