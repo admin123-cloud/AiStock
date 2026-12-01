@@ -17,10 +17,11 @@ logger = logging.getLogger("daily_self_reflection")
 
 SECTIONS = (
     "① 今日大事记",
-    "② 当日买卖点复盘",
-    "③ 暴露问题与改进方向",
-    "④ 页面巡检与内容异常检查",
-    "⑤ AR4.8 策略一致性推进",
+    "② 交易者视角 · 当日主流热点与买卖点复盘",
+    "③ 如何提高收益 & 如何规避风险",
+    "④ 暴露问题与改进追踪",
+    "⑤ 页面巡检与内容异常检查",
+    "⑥ AR4.8 策略一致性推进",
 )
 
 
@@ -120,11 +121,11 @@ def collect_daily_self_reflection_context(
         today_iso=today_iso,
     )
     weixin_chat = _read_today_jsonl_summary(
-        _rt("weixin_ilink", "inbox", "chat_history.jsonl"),
+        _rt("weixin_ilink", "chat_history.jsonl"),
         today_iso=today_iso,
     )
     ai_bus_history = _read_today_jsonl_summary(
-        _rt("ai_bus", "history.jsonl"),
+        _rt("g3_ai_coach", "ai_bus", "history.jsonl"),
         today_iso=today_iso,
     )
     sync_alerts = _read_today_jsonl_summary(
@@ -148,22 +149,23 @@ def collect_daily_self_reflection_context(
 
 
 def build_daily_self_reflection_prompt(ctx: Mapping[str, Any]) -> str:
-    """构造固定 5 段结构且含落盘/微信推送/respond-job 归档要求的 AI Bus Prompt。"""
+    """构造固定 6 段结构且含落盘/微信推送/respond-job 归档要求的 AI Bus Prompt。"""
     today_iso = str(ctx.get("date") or "")
     today_ymd = str(ctx.get("date_ymd") or today_iso.replace("-", ""))
     review_path = str(ctx.get("review_output_path") or rf"F:\Aistock\runtime\daily_review\review_{today_ymd}.md")
     dedup_key = f"daily_self_reflection_{today_iso}"
     return (
         f"请执行 {today_iso}（AR4.8 实盘日终）每天自省闭环任务：\n"
-        "请严格按以下固定 5 段结构输出复盘报告：\n"
-        f"1. {SECTIONS[0]}（大盘五态、关键告警、今日同步与调度事件）\n"
-        f"2. {SECTIONS[1]}（acct1 / acct2 计划单 vs 实盘成交、执行滑点与 T+1 约束）\n"
-        f"3. {SECTIONS[2]}（暴露出的系统/数据/执行问题与下一步改进项）\n"
-        f"4. {SECTIONS[3]}（/g3/desk、/g3/signals、/g3/strategy-health、/api/health/runtime 等页面与数据异常检查）\n"
-        f"5. {SECTIONS[4]}（AR4.8 实盘执行与策略规则一致性推进，冻结期内严禁改动参数）\n\n"
+        "请严格按以下固定 6 段结构输出复盘报告：\n"
+        f"1. {SECTIONS[0]}（实盘、工程、研究与关键调度/同步事件）\n"
+        f"2. {SECTIONS[1]}（当日市场主流热点板块/情绪封板率/风格是什么 + 我方持仓/雷达股为什么在或不在热点上 + acct1/acct2 买卖执行得失）\n"
+        f"3. {SECTIONS[2]}（守住 7 年回测纪律前提下的收益优化路径与实盘/风格逆风避险策略）\n"
+        f"4. {SECTIONS[3]}（昨日问题今日是否修复 + 新发现 Bug/策略假设追踪）\n"
+        f"5. {SECTIONS[4]}（/g3/desk、/g3/signals、/g3/strategy-health、/api/health/runtime 等页面与数据异常检查）\n"
+        f"6. {SECTIONS[5]}（AR4.8 全链路版本统一、回测-实盘-风控协同与 fills 滑点闭环推进，冻结期内严禁改动参数）\n\n"
         "交付动作（必须依次完成）：\n"
         f"- 将完整版 Markdown 写入 `{review_path}`（供 GET /api/g3/review/daily 展示）；\n"
-        f"- 将精简 5 段版通过 `http://127.0.0.1:8789/send` 推送微信（必须携带 `dedup_key=\"{dedup_key}\"`）；\n"
+        f"- 将精简 6 段版通过 `http://127.0.0.1:8789/send` 推送微信（必须携带 `dedup_key=\"{dedup_key}\"`）；\n"
         "- 最后调用 `respond-job` 完成本 AI Bus 任务归档。"
     )
 

@@ -65,8 +65,11 @@ def test_daily_self_reflection_collect_fault_tolerant_and_submit(tmp_path: Path)
     req = submitted[0]
     assert req["kind"] == "daily_self_reflection"
     assert req["source"] == "pipeline_scheduler"
+    assert len(SECTIONS) == 6
     for sec in SECTIONS:
         assert sec in req["prompt"]
+    assert "主流热点" in req["prompt"]
+    assert "提高收益" in req["prompt"]
     assert "review_20261201.md" in req["prompt"]
     assert "daily_self_reflection_2026-12-01" in req["prompt"]
     assert "respond-job" in req["prompt"]
