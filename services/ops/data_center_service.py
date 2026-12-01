@@ -711,9 +711,9 @@ def _compute_health_matrix(days: int = 10) -> dict[str, Any]:
         {
             "id": "etf_core_daily",
             "group": "g3_strategy",
-            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.7）",
+            "group_label": "G3 实战策略数据（宽基 / 国债 / 宏观 / 南向 / AR4.8）",
             "label": f"实战核心跨资产 ETF ({etf_core_n}只)",
-            "note": "AR4.7 核心白名单：A股宽基(5) + 红利(2) + 黄金(1) + 美股/港科(4) + 10Y/30Y国债(2)，要求 100% 完整",
+            "note": "AR4.8 核心白名单：A股宽基(5) + 红利(2) + 黄金(1) + 美股/港科(4) + 10Y/30Y国债(2)，要求 100% 完整",
             "cells": _build_cells(
                 {d: len(s) for d, s in etf_core_sets.items()},
                 lambda _: etf_core_n,

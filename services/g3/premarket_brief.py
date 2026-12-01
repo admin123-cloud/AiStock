@@ -118,9 +118,9 @@ def generate_premarket_brief(
         stock_cap = int(raw_eff_cap if raw_eff_cap is not None else (cfg.get("stock_budget_cap_pct") or 50))
         stock_mode = str(cfg.get("active_stock_mode") or "ab_blend")
         etf_mode = str(cfg.get("etf_core_mode") or "regime_focus")
-        active_strat_name = f"AR4.7 终极双核（{stock_cap}% {stock_mode} + 风险调整Top2逆波ETF）"
+        active_strat_name = f"AR4.8 终极双核（{stock_cap}% {stock_mode} + 风险调整Top2逆波ETF）"
         actual_pct = acct.get("position_pct")
-        cap_pct = 100.0  # AR4.7 物理单账户零杠杆：进攻期按国家队分位动态调节股仓(0/35/50/65%)，非进攻期 0%股+100%非A股Top2逆波ETF
+        cap_pct = 100.0  # AR4.8 物理单账户零杠杆：进攻期按国家队分位动态调节股仓(0/35/50/65%)，非进攻期 0%股+100%非A股Top2逆波ETF
 
         alloc_line = (
             f"AR4.8 主升个股 {stock_cap}%({stock_mode}) + A股宽基ETF {100 - stock_cap}%(含闲置现金)"

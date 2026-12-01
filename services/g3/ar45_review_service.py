@@ -270,8 +270,8 @@ def build_ar45_review_report(
     }
 
     legs_summary: dict[str, dict[str, Any]] = {
-        "ar45_etf": {"leg_id": "ar45_etf", "label": "AR4.7 跨资产 ETF 腿", "market_value": 0.0, "daily_profit": 0.0, "floating_profit": 0.0, "count": 0, "items": []},
-        "ar45_stock": {"leg_id": "ar45_stock", "label": "AR4.7 绩优基本面个股腿", "market_value": 0.0, "daily_profit": 0.0, "floating_profit": 0.0, "count": 0, "items": []},
+        "ar45_etf": {"leg_id": "ar45_etf", "label": "AR4.8 跨资产 ETF 腿", "market_value": 0.0, "daily_profit": 0.0, "floating_profit": 0.0, "count": 0, "items": []},
+        "ar45_stock": {"leg_id": "ar45_stock", "label": "AR4.8 绩优基本面个股腿", "market_value": 0.0, "daily_profit": 0.0, "floating_profit": 0.0, "count": 0, "items": []},
         "legacy_and_t": {"leg_id": "legacy_and_t", "label": "历史旧底仓 & 待清退腿", "market_value": 0.0, "daily_profit": 0.0, "floating_profit": 0.0, "count": 0, "items": []},
     }
     stop_violations: list[dict[str, Any]] = []
@@ -295,10 +295,10 @@ def build_ar45_review_report(
 
         if is_etf:
             bucket = "ar45_etf"
-            status_tag = "AR4.7目标ETF" if in_target else "非目标ETF"
+            status_tag = "AR4.8目标ETF" if in_target else "非目标ETF"
         elif in_target:
             bucket = "ar45_stock"
-            status_tag = "AR4.7目标个股"
+            status_tag = "AR4.8目标个股"
         else:
             bucket = "legacy_and_t"
             status_tag = "历史旧底仓·待清退"
@@ -363,7 +363,7 @@ def build_ar45_review_report(
         )
     if shadow.get("days_tracked", 0) < 3:
         data_notes.append(
-            f"AR4.7 每日计划单 Shadow 对账已开始追踪（当前 {shadow.get('days_tracked', 0)} 天），每个交易日 15:15 同步回执后自动更新滑点与跟单完成率。"
+            f"AR4.8 每日计划单 Shadow 对账已开始追踪（当前 {shadow.get('days_tracked', 0)} 天），每个交易日 15:15 同步回执后自动更新滑点与跟单完成率。"
         )
 
     return {

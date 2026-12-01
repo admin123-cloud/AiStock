@@ -1000,9 +1000,10 @@ def _scan_f2a_f3a_and_money_effect(
     enable_cleandual_offensive: bool = True,
     cleandual_alpha: float = 0.60,
     enable_panic_whitebox: bool = True,
+    etf_vol_target_pct: float = DEFAULT_ETF_VOL_TARGET_PCT,
     force_refresh: bool = False,
 ) -> dict[str, Any]:
-    """实时扫描 F2A / F3A 双选股雷达（接入 AR4.7 CleanDual 进攻重排 + 冰点透明白盒 + Fail-Closed 降级）。"""
+    """实时扫描 F2A / F3A 双选股雷达（接入 AR4.8 CleanDual 进攻重排 + 冰点透明白盒 + Fail-Closed 降级）。"""
     base = _get_stock_scan_base(force_refresh=force_refresh)
     if not base.get("available"):
         return base
@@ -1038,8 +1039,10 @@ def _scan_f2a_f3a_and_money_effect(
 
     ops_health = get_ar47_ops_health_snapshot(expected_trade_date=latest_dt)
 
+    active_ver = "AR4.8" if float(etf_vol_target_pct or 0.0) > 0.0 else "AR4.7"
+
     ar47_meta: dict[str, Any] = {
-        "strategy_version": "AR4.7",
+        "strategy_version": active_ver,
         "active_leg_scorer": "ar46_baseline",
         "cleandual_active": False,
         "panic_whitebox_active": False,
@@ -1061,7 +1064,7 @@ def _scan_f2a_f3a_and_money_effect(
         ar47_meta.update({
             "active_leg_scorer": "ar47_panic_whitebox",
             "panic_whitebox_active": True,
-            "reason": "AR4.7 冰点 30m 透明白盒生效（pit_roe*0.30 + (-corr_pv_5d)*0.25）",
+            "reason": f"{active_ver} 冰点 30m 透明白盒生效（pit_roe*0.30 + (-corr_pv_5d)*0.25）",
         })
     elif enable_cleandual_offensive and float(cleandual_alpha) > 0.0:
         snap = load_ar47_daily_scores(expected_trade_date=latest_dt)
@@ -1076,15 +1079,18 @@ def _scan_f2a_f3a_and_money_effect(
                 "score_trade_date": snap.get("trade_date"),
                 "liq200_count": snap.get("liq200_count"),
                 "feature_min_cov_pct": snap.get("feature_min_cov_pct"),
-                "reason": f"AR4.7 CleanDual 正交双引擎生效（model={snap.get('model_version')}, a={cleandual_alpha:.2f}）",
+                "reason": f"{active_ver} CleanDual 正交双引擎生效（model={snap.get('model_version')}, a={cleandual_alpha:.2f}）",
             })
         else:
+            raw_fb_reason = str(snap.get("reason") or f"{active_ver} CleanDual 打分快照未就绪，自动降级 AR4.6")
+            if active_ver == "AR4.7" and raw_fb_reason.startswith("AR4.8"):
+                raw_fb_reason = "AR4.7" + raw_fb_reason[len("AR4.8"):]
             ar47_meta.update({
                 "strategy_version": "AR4.6",
                 "active_leg_scorer": "ar46_baseline_fallback",
                 "fallback_to_ar46": True,
                 "score_trade_date": snap.get("score_date"),
-                "reason": str(snap.get("reason") or "AR4.7 打分快照未就绪，自动降级 AR4.6"),
+                "reason": raw_fb_reason,
             })
     else:
         ar47_meta.update({
@@ -1517,6 +1523,7 @@ def _compute_radar_payload(
         enable_cleandual_offensive=cd_enabled,
         cleandual_alpha=cd_alpha,
         enable_panic_whitebox=pwb_enabled,
+        etf_vol_target_pct=etf_vt_pct,
         force_refresh=force_refresh,
     )
 
@@ -1529,13 +1536,14 @@ def _compute_radar_payload(
     )
 
     ar47_meta = dict((stock_radar.get("ar47_meta") or {}) if isinstance(stock_radar, Mapping) else {})
-    raw_ver = str(ar47_meta.get("strategy_version") or "AR4.7")
+    raw_ver = str(ar47_meta.get("strategy_version") or ("AR4.8" if etf_vt_pct > 0.0 else "AR4.7"))
     if raw_ver == "AR4.7" and etf_vt_pct > 0.0:
         eff_ver = "AR4.8"
         ar47_meta["strategy_version"] = "AR4.8"
-        ar47_meta["etf_vol_target_pct"] = round(etf_vt_pct, 1)
     else:
         eff_ver = raw_ver
+    if eff_ver == "AR4.8" and etf_vt_pct > 0.0:
+        ar47_meta["etf_vol_target_pct"] = round(etf_vt_pct, 1)
     if isinstance(stock_radar, dict):
         stock_radar["ar47_meta"] = ar47_meta
 

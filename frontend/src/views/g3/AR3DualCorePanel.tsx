@@ -649,7 +649,9 @@ export default function AR3DualCorePanel({
                   onClick={() =>
                     void handleSwitchConfig(
                       { enable_cleandual_offensive: !(cfg.enable_cleandual_offensive ?? true) },
-                      (cfg.enable_cleandual_offensive ?? true) ? '关闭CleanDual(回退AR4.6)' : '开启CleanDual(AR4.7)'
+                      (cfg.enable_cleandual_offensive ?? true)
+                        ? '关闭CleanDual(回退AR4.6)'
+                        : (Number(cfg.etf_vol_target_pct ?? 18) > 0 ? '开启CleanDual(AR4.8)' : '开启CleanDual(AR4.7)')
                     )
                   }
                   className={`rounded-md border px-2.5 py-1 text-[11px] font-medium transition ${

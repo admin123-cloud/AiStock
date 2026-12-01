@@ -1415,7 +1415,7 @@ export interface G3AR47SnapshotHealth {
 }
 
 export interface G3AR47Status {
-  strategy_version: 'AR4.7' | 'AR4.7' | string
+  strategy_version: 'AR4.8' | 'AR4.7' | 'AR4.6' | string
   active_leg_scorer: string
   cleandual_active: boolean
   panic_whitebox_active: boolean

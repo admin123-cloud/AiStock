@@ -150,7 +150,7 @@ export default function G3Signals() {
       })
     }
 
-    // 2. AR4.7 候选股（F3A + F2A）
+    // 2. AR4.8 候选股（F3A + F2A）
     const addStockList = (list: G3AR3DualCoreRadarResponse['stock_radar']['f2a_candidates'], grp: 'f2a' | 'f3a', grpLabel: string) => {
       for (const s of list || []) {
         const key = `${grp}_${s.code}`
@@ -364,7 +364,7 @@ export default function G3Signals() {
             />
           </div>
 
-          {/* 1. 实盘持仓 + AR4.7 候选股实时排雷明细 */}
+          {/* 1. 实盘持仓 + AR4.8 候选股实时排雷明细 */}
           <Card>
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <SectionTitle title={`1. 实时持仓与 AR4.8 候选股 AI 排雷明细（共 ${filteredRows.length} 只）`} />

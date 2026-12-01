@@ -181,7 +181,7 @@ def load_ar47_daily_scores(
                 return {
                     "available": False,
                     "fallback_to_ar46": True,
-                    "reason": f"AR4.7 打分快照解析失败({p.name}): {exc}",
+                    "reason": f"AR4.8 CleanDual 打分快照解析失败({p.name}): {exc}",
                     "scores_by_code": {},
                 }
 
@@ -189,7 +189,7 @@ def load_ar47_daily_scores(
         return {
             "available": False,
             "fallback_to_ar46": True,
-            "reason": "未找到 AR4.7 盘后打分快照（ar47_scores/latest.json 缺失），自动降级 AR4.6 基线",
+            "reason": "未找到 AR4.8 CleanDual 盘后打分快照（ar47_scores/latest.json 缺失），自动降级 AR4.6 基线",
             "scores_by_code": {},
         }
 
@@ -200,7 +200,7 @@ def load_ar47_daily_scores(
             "fallback_to_ar46": True,
             "score_date": score_date,
             "expected_trade_date": expected_trade_date,
-            "reason": f"AR4.7 打分快照日期滞后（快照={score_date} != 雷达={expected_trade_date}），Fail-Closed 自动降级 AR4.6",
+            "reason": f"AR4.8 CleanDual 打分快照日期滞后（快照={score_date} != 雷达={expected_trade_date}），Fail-Closed 自动降级 AR4.6",
             "scores_by_code": {},
         }
 
@@ -209,7 +209,7 @@ def load_ar47_daily_scores(
             "available": False,
             "fallback_to_ar46": True,
             "score_date": score_date,
-            "reason": "AR4.7 模型包 SHA256 校验未通过，Fail-Closed 自动降级 AR4.6",
+            "reason": "AR4.8 CleanDual 模型包 SHA256 校验未通过，Fail-Closed 自动降级 AR4.6",
             "scores_by_code": {},
         }
 
@@ -220,7 +220,7 @@ def load_ar47_daily_scores(
             "available": False,
             "fallback_to_ar46": True,
             "score_date": score_date,
-            "reason": f"AR4.7 有效流动性覆盖不足（{cnt} < {min_liq_count}），Fail-Closed 自动降级 AR4.6",
+            "reason": f"AR4.8 CleanDual 有效流动性覆盖不足（{cnt} < {min_liq_count}），Fail-Closed 自动降级 AR4.6",
             "scores_by_code": {},
         }
 
@@ -826,16 +826,16 @@ def compute_and_persist_ar47_daily_scores(
         mdir = ar47_models_dir(models_root) / "latest"
         mpath = mdir / "manifest.json"
         if not mpath.is_file():
-            raise FileNotFoundError(f"AR4.7 模型清单缺失: {mpath}")
+            raise FileNotFoundError(f"AR4.8 CleanDual 模型清单缺失: {mpath}")
         manifest = json.loads(mpath.read_text(encoding="utf-8"))
 
         boosters: dict[str, list[Any]] = {"base60_mse": [], "v2_ranker": []}
         for fname, mmeta in manifest["models"].items():
             fp = mdir / fname
             if not fp.is_file():
-                raise FileNotFoundError(f"AR4.7 模型文件缺失: {fp}")
+                raise FileNotFoundError(f"AR4.8 CleanDual 模型文件缺失: {fp}")
             if _sha256_file(fp) != mmeta["sha256"]:
-                raise ValueError(f"AR4.7 模型 SHA256 校验失败: {fname}")
+                raise ValueError(f"AR4.8 CleanDual 模型 SHA256 校验失败: {fname}")
             boosters[mmeta["engine"]].append(lgb.Booster(model_file=str(fp)))
 
         day_df, fetch_meta = _compute_91_features_incremental(latest_dt)
@@ -904,7 +904,7 @@ def compute_and_persist_ar47_daily_scores(
         if core_min_cov < 90.0 and notify_on_fail:
             low_f = [(k, v) for k, v in cov_map.items() if k != "pit_fc_certainty" and v < 90.0]
             send_ar47_dual_channel_alert(
-                f"⚠️ AiStock AR4.7 特征覆盖率异常告警 ({latest_dt})",
+                f"⚠️ AiStock AR4.8 CleanDual 特征覆盖率异常告警 ({latest_dt})",
                 f"- 交易日：{latest_dt}\n- 最低核心特征覆盖率：{core_min_cov:.1f}%\n- 异常特征：{low_f[:10]}\n- 建议：立即核查 ClickHouse 对应数据源是否断供。",
                 cooldown_key=f"ar47_cov_{latest_dt}",
                 scores_dir=sdir,
@@ -922,7 +922,7 @@ def compute_and_persist_ar47_daily_scores(
         err_msg = f"{type(exc).__name__}: {exc}"
         if notify_on_fail:
             send_ar47_dual_channel_alert(
-                "🚨 AiStock AR4.7 盘后打分失败告警（已自动 Fail-Closed 降级 AR4.6）",
+                "🚨 AiStock AR4.8 CleanDual 盘后打分失败告警（已自动 Fail-Closed 降级 AR4.6）",
                 f"- 发生时间：{datetime.now(BJ_TZ).strftime('%Y-%m-%d %H:%M:%S')}\n- 错误详情：{err_msg}\n- 当前保护：在线交易台已自动降级回 AR4.6 基线，不会使用陈旧分数。",
                 cooldown_key="ar47_daily_score_fail",
                 scores_dir=scores_dir,
@@ -964,7 +964,7 @@ def run_ar47_premarket_health_gate(
 
     if notify_on_fail:
         send_ar47_dual_channel_alert(
-            f"🚨 AiStock AR4.7 盘前健康闸门失败 ({expected_dt})",
+            f"🚨 AiStock AR4.8 CleanDual 盘前健康闸门失败 ({expected_dt})",
             f"- 目标交易日：{expected_dt}\n- 初始原因：{snap.get('reason')}\n- 盘前补跑失败：{rerun.get('error')}\n- 自动保护：今日实盘自动 Fail-Closed 降级运行 AR4.6 基线。",
             cooldown_key=f"ar47_premarket_{expected_dt}",
             scores_dir=scores_dir,
@@ -1121,7 +1121,7 @@ def trigger_ar47_ai_screening(
 
     targets_str = "、".join(f"{x['code']}({x['name']})" for x in targets)
     prompt = (
-        f"请为 {latest_dt} AR4.7 基本面业绩候选股中的待排雷标的执行深度 AI 排雷"
+        f"请为 {latest_dt} AR4.8 基本面业绩候选股中的待排雷标的执行深度 AI 排雷"
         f"（核查近期公告、股东/高管减持计划、监管问询/立案、业绩预亏/商誉、近12个月ST摘帽史及主营核心催化），"
         f"并调用 POST /api/g3/ai-screening/ingest（或 save_agent_screening，decision_date='{latest_dt}'，merge_existing=true）"
         f"写入结构化 green/yellow/red 结果：{targets_str}。"
@@ -1206,7 +1206,7 @@ def run_ar47_weekly_feature_drift_audit(
     _atomic_write_json(sdir / "weekly_drift_audit_latest.json", report)
     if low_feats and notify_on_fail:
         send_ar47_dual_channel_alert(
-            f"⚠️ AiStock AR4.7 周度特征断供/漂移告警 ({doc.get('trade_date')})",
+            f"⚠️ AiStock AR4.8 CleanDual 周度特征断供/漂移告警 ({doc.get('trade_date')})",
             f"- 抽检交易日：{doc.get('trade_date')}\n- 覆盖率低于92%的特征：{low_feats[:12]}\n- 请立即核查 ClickHouse 对应同步任务。",
             cooldown_key=f"ar47_weekly_drift_{doc.get('trade_date')}",
             scores_dir=sdir,

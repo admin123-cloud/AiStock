@@ -645,7 +645,7 @@ def run_acct1_advisor(
             f"  • [买入] {b['name']}({b['code']}) 现可买 {b['immediate_shares']}股 / 卖后应买 {b['post_sell_shares']}股 @ ~{b['ref_price']}（目标 {b['target_weight_pct']}%）"
             for b in (plan.get("buy_orders") or [])
         ]
-        title = f"【📋 acct1·AR4.7 盘前计划】{trade_date}"
+        title = f"【📋 acct1·AR4.8 盘前计划】{trade_date}"
         body_lines = [
             f"- 账号：`acct1`（{acct['label']}）｜大盘：**{plan['regime_label']}**",
             f"- 总资产：`{acct['total_assets']:,.2f}` 元｜可用现金：`{acct['available_cash']:,.2f}` 元｜仓位：`{acct['position_pct']}%`",
@@ -770,7 +770,7 @@ def run_acct1_advisor(
             "pct_chg": round(pct_chg, 2) if pct_chg is not None else None,
             "available_shares": int(s.get("available_shares") or 0),
             "current_shares": int(s.get("current_shares") or 0),
-            "reason": str(s.get("reason") or "AR4.6 调仓卖出"),
+            "reason": str(s.get("reason") or "AR4.8 调仓卖出"),
             "triggered_at": now_str,
         })
 
@@ -872,7 +872,7 @@ def run_acct1_advisor(
             "max_buy_reason": b.get("max_buy_reason"),
             "ma20_intraday_warning": ma20_intraday_warning,
             "target_weight_pct": b.get("target_weight_pct"),
-            "reason": str(b.get("reason") or "AR4.6 目标配置建仓"),
+            "reason": str(b.get("reason") or "AR4.8 目标配置建仓"),
             "triggered_at": now_str,
         })
 
@@ -920,7 +920,7 @@ def run_acct1_advisor(
                 zz_chg = m.get("zz1000_change_pct")
                 p_title = f"【🎯 acct1·AR2_2A 冰点右侧拐点触发】创业板+中证1000 盘中均涨 {avg_chg:+.2f}%"
                 p_body = "\n".join([
-                    f"- 账号：`acct1`（{acct['label']} · AR4.6 × AR2_2A 冰点反抽雷达）",
+                    f"- 账号：`acct1`（{acct['label']} · AR4.8 × AR2_2A 冰点反抽雷达）",
                     f"- 触发依据：全市场宽度 `{breadth_pct:.2f}% ≤ 18%`（极端冰点）且 **创业板 `{cyb_chg:+.2f}%` + 中证1000 `{zz_chg:+.2f}%` = 均涨 `{avg_chg:+.2f}%` ≥ +0.50%**",
                     f"- 历史实证：近 4 年仅触发 13 次（胜率 69.2% · 单笔均 +2.06% · 最大回撤 3.7%）",
                     "- 操作纪律：① 如手里还有待清退弱势旧仓，可借情绪修复反抽逢高减仓，**切忌地板割肉后又追高买回单票**；② 如需博弈短期情绪反抽，仅限高流动性宽基 ETF（`159915` 创业板ETF + `512100` 中证1000ETF，止损 -6% / 止盈 +12% / 持 5 日或宽度 ≥ 38% 离场）。",
@@ -1080,7 +1080,7 @@ def run_acct1_advisor(
         if panic_active:
             risk_flags.append(f"冰点战役 T+{int(panic_camp.get('held_days') or 0)}/{int(panic_camp.get('max_hold_days') or 5)}（B档追踪止盈/硬止损托管中）")
         if ar47_meta.get("fallback_to_ar46"):
-            risk_flags.append("AR4.7 触发自动降级回退 AR4.6（请检查 CleanDual 快照）")
+            risk_flags.append("AR4.8 触发自动降级回退 AR4.6（请检查 CleanDual 快照）")
         append_intraday_broadcast(
             {
                 "id": f"rule_{now.strftime('%Y%m%d_%H%M%S')}",

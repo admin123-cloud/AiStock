@@ -140,13 +140,13 @@ def evaluate_and_build_prefill_draft(
                 _add(
                     "market_regime_gate",
                     True,
-                    f"AR4.7 跨资产避险/轮动 ETF 白名单放行（当前：{regime_label}，仅个股禁开新仓）",
+                    f"AR4.8 跨资产避险/轮动 ETF 白名单放行（当前：{regime_label}，仅个股禁开新仓）",
                 )
             elif is_panic_ab:
                 _add(
                     "market_regime_gate",
                     True,
-                    f"AR4.7 极端冰点 30m 信号激活，放行 50% 半仓个股买入（当前：{regime_label}）",
+                    f"AR4.8 极端冰点 30m 信号激活，放行 50% 半仓个股买入（当前：{regime_label}）",
                 )
             else:
                 _add(

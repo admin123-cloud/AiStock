@@ -366,3 +366,193 @@ def test_reconcile_shadow_ledger_provides_summary_for_strategy_health(tmp_path: 
     assert "summary" in rec
     assert rec["summary"]["matched_count"] == 1
     assert rec["summary"]["avg_abs_slippage_pct"] == 0.1
+
+
+# ── 6. 对外展示 AR4.8 文案一致性清理回归 ─────────────────────────────────────
+
+def test_ar48_outward_reason_and_copy_consistency(tmp_path: Path):
+    from services.g3 import ar45_review_service as rev_mod
+    from services.g3.order_prefill import evaluate_and_build_prefill_draft
+    from services.g3.premarket_brief import generate_premarket_brief
+    from services.mining import ar3_dual_core_live as live_mod
+    from services.mining import ar47_cleandual_service as cd_mod
+    from services.mining import panic_rebound_monitor as prm
+    from services.mining.ar4_macro_service import evaluate_ar4_macro_decision
+    from services.mining.strategy_health_monitor import evaluate_overall_health_verdict
+
+    sample_df = pd.DataFrame([
+        {
+            "code": "000001.SZ",
+            "name": "测试龙头",
+            "industry": "电子",
+            "close": 20.0,
+            "ret_1d_pct": 1.2,
+            "ret_20d_pct": 8.5,
+            "rs_20d_vs_hs300": 6.0,
+            "amt_20d_yi": 5.0,
+            "ma10_bias_pct": 1.5,
+            "dd_from_high20_pct": -4.0,
+            "vol_ratio_20d": 1.1,
+            "notice_date": "2026-10-30",
+            "report_date": "2026-09-30",
+            "net_profit_yoy_pct": 35.0,
+            "revenue_yoy_pct": 22.0,
+            "roe_pct": 18.5,
+            "score": 0.85,
+            "corr_pv_5d": -0.45,
+        }
+    ])
+    fake_base = {
+        "available": True,
+        "latest_dt": "2026-12-01",
+        "f2a_df": sample_df,
+        "f3a_df": sample_df,
+        "f2a_codes": {"000001.SZ"},
+        "f3a_codes": {"000001.SZ"},
+        "eval_dts": ["2026-11-28", "2026-12-01"],
+        "me_f2a": {"avg_5d_ret_pct": 1.0, "win_rate_pct": 55.0, "samples": 10},
+        "me_f3a": {"avg_5d_ret_pct": 0.8, "win_rate_pct": 54.0, "samples": 10},
+    }
+    fake_ops = {
+        "snapshot_available": True,
+        "snapshot_trade_date": "2026-12-01",
+        "model_version": "cleandual_20261127",
+        "liq200_count": 1731,
+        "feature_min_cov_pct": 95.0,
+        "weekly_audit_healthy": True,
+    }
+    fake_snap = {
+        "available": True,
+        "trade_date": "2026-12-01",
+        "model_version": "cleandual_20261127",
+        "liq200_count": 1731,
+        "feature_min_cov_pct": 95.0,
+        "scores_by_code": {
+            "000001.SZ": {"cleandual_score": 0.92, "rank_base60_mse": 0.90, "rank_v2_ranker": 0.94, "pit_deduct_ratio": 0.95, "pit_fc_surprise": 10.0}
+        },
+    }
+
+    with patch.object(live_mod, "_get_stock_scan_base", return_value=fake_base), \
+         patch("services.mining.ar47_cleandual_service.get_ar47_ops_health_snapshot", return_value=fake_ops), \
+         patch("services.mining.ar47_cleandual_service.load_ar47_daily_scores", return_value=fake_snap), \
+         patch("services.mining.ar47_cleandual_service.record_ar47_vs_ar46_shadow_snapshot", return_value=None), \
+         patch("services.g3.ai_screening.load_saved_screening", return_value={}), \
+         patch("services.g3.ai_screening.get_screening_freshness", return_value={"is_stale": False, "decision_date": "2026-12-01"}), \
+         patch("services.g3.ai_screening.load_recent_st_alias_map", return_value={}):
+        # 默认 AR4.8 (etf_vol_target_pct=18.0) -> reason 必须标注 AR4.8
+        res_cd_48 = live_mod._scan_f2a_f3a_and_money_effect(
+            active_stock_mode="ab_blend",
+            max_slots=4,
+            stock_budget_cap_pct=50,
+            is_offensive=True,
+            is_panic_ab_active=False,
+            etf_vol_target_pct=18.0,
+        )
+        assert res_cd_48["ar47_meta"]["strategy_version"] == "AR4.8"
+        assert res_cd_48["ar47_meta"]["reason"].startswith("AR4.8 CleanDual")
+
+        # 冰点白盒分支 -> reason 必须标注 AR4.8
+        res_wb_48 = live_mod._scan_f2a_f3a_and_money_effect(
+            active_stock_mode="ab_blend",
+            max_slots=4,
+            stock_budget_cap_pct=50,
+            is_offensive=False,
+            is_panic_ab_active=True,
+            etf_vol_target_pct=18.0,
+        )
+        assert res_wb_48["ar47_meta"]["strategy_version"] == "AR4.8"
+        assert res_wb_48["ar47_meta"]["reason"].startswith("AR4.8 冰点 30m 透明白盒")
+
+        # 热回滚关闭 AllVol (etf_vol_target_pct=0.0) -> reason 保留 AR4.7
+        res_cd_47 = live_mod._scan_f2a_f3a_and_money_effect(
+            active_stock_mode="ab_blend",
+            max_slots=4,
+            stock_budget_cap_pct=50,
+            is_offensive=True,
+            is_panic_ab_active=False,
+            etf_vol_target_pct=0.0,
+        )
+        assert res_cd_47["ar47_meta"]["strategy_version"] == "AR4.7"
+        assert res_cd_47["ar47_meta"]["reason"].startswith("AR4.7 CleanDual")
+
+    # CleanDual 缺失降级原因使用 AR4.8 CleanDual（保留 AR4.6 降级目标）
+    miss_snap = cd_mod.load_ar47_daily_scores(expected_trade_date="2026-12-01", scores_dir=tmp_path / "empty_scores")
+    assert miss_snap["available"] is False
+    assert "AR4.8 CleanDual" in miss_snap["reason"]
+
+    # 冰点雷达对外文案统一 AR4.8（内部 strategy_id 不改）
+    with patch.object(prm, "_fetch_latest_pair_index_chg_from_ch", return_value={}):
+        sig = prm.evaluate_panic_rebound_signal(
+            market_gate={"sources": {"breadth": {"above_ma20_pct": 31.16}}},
+            etf_quote_fetcher=lambda _codes: {},
+            now_bj=datetime(2026, 12, 1, 14, 0, tzinfo=BJ_TZ),
+        )
+    assert sig["strategy_version"] == "AR4.8"
+    assert sig["strategy_id"] == "AR4.6_Panic_30m_AB"
+    assert "AR4.8" in sig["headline"]
+    assert "AR4.7" not in sig["headline"]
+
+    # 宏观决策建议与健康绿灯统一 AR4.8
+    dec = evaluate_ar4_macro_decision(nt_pctile_250d=80.4, broad6_inflow_5d_yi=100.0, erp_pct=6.0)
+    assert "AR4.8" in dec["advice"]
+    assert "AR4.7" not in dec["advice"]
+
+    v_ok = evaluate_overall_health_verdict(ic_light="green", excess_light="green", pf_light="green", slip_light="green")
+    assert "AR4.8" in v_ok["label"]
+    assert "AR4.7" not in v_ok["label"] and "AR4.7" not in v_ok["action"]
+
+    # 盘前简报 active_strategy_name 统一 AR4.8
+    brief = generate_premarket_brief(
+        market_gate={"regime": "balanced", "regime_label": "横盘平衡", "allow_new_mainwave": False, "r51_waterline": {}},
+        ar3_plan={
+            "account": {"label": "acct1", "total_assets": 100000.0, "available_cash": 50000.0, "position_pct": 50.0},
+            "cash_flow": {},
+            "config": {"effective_stock_budget_cap_pct": 65, "active_stock_mode": "ab_blend", "etf_core_mode": "regime_focus"},
+            "sell_orders": [],
+            "buy_orders": [],
+        },
+        trade_date="2026-12-01",
+        base_dir=tmp_path,
+    )
+    assert brief["active_strategy_name"].startswith("AR4.8")
+
+    # L2 预填单大盘总闸门白名单放行文案统一 AR4.8
+    draft = evaluate_and_build_prefill_draft(
+        code="511260",
+        name="十年国债ETF",
+        side="BUY",
+        price=136.0,
+        shares=100,
+        order_type="base_rebalance",
+        live_price=136.0,
+        available_cash=50000.0,
+        market_gate={"allow_new_mainwave": False, "is_panic_ab_active": False, "regime_label": "横盘平衡"},
+        now_bj=datetime(2026, 12, 1, 10, 0, tzinfo=BJ_TZ),
+        tracker_dir=tmp_path / "tracker",
+        persist=False,
+    )
+    gate_chk = next(c for c in draft["checks"] if c["check"] == "market_regime_gate")
+    assert "AR4.8" in gate_chk["detail"]
+
+    # 复盘归因三腿文案统一 AR4.8（保留 leg_id 为 ar45_etf / ar45_stock）
+    with patch.object(rev_mod, "_fetch_hs300_close_map", return_value={}), \
+         patch.object(rev_mod, "_load_ar45_backtest_curve_map", return_value={}), \
+         patch.object(rev_mod, "reconcile_ar3_shadow_ledger", return_value={"days_tracked": 0}), \
+         patch.object(rev_mod, "build_four_dim_attribution", return_value={"summary": {"t_trade_pnl": 0.0}}), \
+         patch.object(rev_mod, "build_trading_coach_report", return_value={"score": 90}):
+        rep = rev_mod.build_ar45_review_report(
+            account_id="acct1",
+            accounts_overview={
+                "accounts": [
+                    {
+                        "account_id": "acct1",
+                        "label": "acct1",
+                        "funds": {"total_assets": 100000.0, "market_value": 50000.0, "available": 50000.0},
+                        "holdings": [{"code": "511260", "name": "十年国债ETF", "quantity": 100, "current_price": 136.0, "cost_price": 135.0}],
+                    }
+                ]
+            },
+            snap_dir=tmp_path / "snaps",
+        )
+    assert all("AR4.8" in leg["label"] for leg in rep["legs"][:2])
+    assert rep["legs"][0]["leg_id"] == "ar45_etf"

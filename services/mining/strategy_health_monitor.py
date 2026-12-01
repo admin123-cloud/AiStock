@@ -50,7 +50,7 @@ B0_EXCLUDED_HK = frozenset({"513180.SH", "513050.SH", "159920.SZ"})
 DEFENSE_ETF_13Y_BENCHMARK: list[dict[str, Any]] = [
     {
         "id": "ar47_live_defense",
-        "name": "现役 AR4.7 非进攻期防守 ETF",
+        "name": "AR4.7 非进攻期防守 ETF（升级前原版）",
         "rules": "全非A股宽基(含港科/中概) · 单MA20 · 5日轮动 · 20d逆波Top2 · F3国债/现金兜底",
         "p14_21_cum_pct": 106.1,
         "p14_21_ann_pct": 9.4,
@@ -407,7 +407,7 @@ def evaluate_overall_health_verdict(
             "status": "FUSE_TO_B0",
             "tone": "red",
             "label": "红灯 · 策略衰减熔断（建议切回 B0 防守逃生舱）",
-            "action": "多项核心生命体征亮红灯（选股预测力消失且持续跑输 B0 防守底座），建议暂停 AR4.7 个股新开仓，将仓位切换至 13 年零衰变的 B0 跨资产低波防御池保本生息，并观察替补席实盘表现。",
+            "action": "多项核心生命体征亮红灯（选股预测力消失且持续跑输 B0 防守底座），建议暂停 AR4.8 个股新开仓，将仓位切换至 13 年零衰变的 B0 跨资产低波防御池保本生息，并观察替补席实盘表现。",
             "red_count": red_cnt,
             "yellow_count": yellow_cnt,
         }
@@ -423,8 +423,8 @@ def evaluate_overall_health_verdict(
     return {
         "status": "HEALTHY",
         "tone": "green",
-        "label": "绿灯 · AR4.7 生命体征健康（严守纪律正常执行）",
-        "action": "选股因子预测力、相对 B0 防守底座超额及近期闭环获利因子均处健康区间，当前策略仍与市场赚钱方式兼容，严守 AR4.7 纪律执行、切忌因短期震荡随意换招。",
+        "label": "绿灯 · AR4.8 生命体征健康（严守纪律正常执行）",
+        "action": "选股因子预测力、相对 B0 防守底座超额及近期闭环获利因子均处健康区间，当前策略仍与市场赚钱方式兼容，严守 AR4.8 纪律执行、切忌因短期震荡随意换招。",
         "red_count": red_cnt,
         "yellow_count": yellow_cnt,
     }
@@ -674,7 +674,7 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
     # 汇总 A. 市场风格显微镜
     st_df = pd.DataFrame(style_rows)
     style_meta = [
-        ("mom_vs_rev", "动量追强 vs 低吸反转", "正值代表趋势追强赚钱(利好AR4.7)；负值代表追高即死、反转低吸占优", "#f59e0b"),
+        ("mom_vs_rev", "动量追强 vs 低吸反转", "正值代表趋势追强赚钱(利好AR4.8)；负值代表追高即死、反转低吸占优", "#f59e0b"),
         ("large_vs_small", "大盘蓝筹 vs 小微盘", "正值代表大盘权重领跑；负值代表中小盘高弹性占优", "#38bdf8"),
         ("growth_vs_lowvol", "高景气成长 vs 低波红利", "正值代表业绩高增成长占优；负值代表红利低波防守占优", "#10b981"),
         ("spec_vs_trend", "短线接力 vs 机构趋势", "正值代表打板连板情绪亢奋；负值代表机构均线趋势稳健领跑", "#a855f7"),

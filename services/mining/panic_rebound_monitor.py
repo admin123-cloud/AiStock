@@ -528,7 +528,7 @@ def evaluate_panic_rebound_signal(
         status = "STANDBY_OFF"
         status_label = "未进冰点（休眠）"
         tone = "zinc"
-        headline = f"当前全市场宽度 {breadth_pct if breadth_pct is not None else '—'}% > 18%，AR4.7 冰点 30m 真龙雷达静默待机。"
+        headline = f"当前全市场宽度 {breadth_pct if breadth_pct is not None else '—'}% > 18%，AR4.8 冰点 30m 真龙雷达静默待机。"
     elif in_panic_zone and not any_triggered:
         status = "ARMED_WAITING_REVERSAL"
         status_label = "冰点已武装 · 待 30m 阳线确认"
@@ -544,7 +544,7 @@ def evaluate_panic_rebound_signal(
         )
     else:
         status = "TRIGGERED_BUY_ETF"
-        status_label = "⚡ AR4.7 冰点 30m 触发 · 半仓 AB 真龙"
+        status_label = "⚡ AR4.8 冰点 30m 触发 · 半仓 AB 真龙"
         tone = "emerald"
         src_note = (
             f"（30m@{m30_info['trigger_30m_hm']} 均涨 {m30_info['trigger_30m_avg_pct']:+.2f}%）"
@@ -552,7 +552,7 @@ def evaluate_panic_rebound_signal(
             else ("（盘中实时确认）" if used_live_intraday else "（收盘确认）")
         )
         headline = (
-            f"AR4.7 冰点 30m 右侧触发{src_note}！宽度 {breadth_pct:.2f}% ≤ 18%，双指均涨 {pair_avg_chg:+.2f}%；"
+            f"AR4.8 冰点 30m 右侧触发{src_note}！宽度 {breadth_pct:.2f}% ≤ 18%，双指均涨 {pair_avg_chg:+.2f}%；"
             f"执行半仓 50% 切入 10 万可执行 AB_BLEND Top4 抗跌真龙（pooled_flex 1.25x 弹性分槽+自适应单手门槛≤1.8万，逐票 -6% 硬止损 / +5%后-3.5%追踪 / ≤5日）+ 50% 非A股避险 ETF（严禁次日高开≥+2%追买）。"
         )
 
@@ -581,7 +581,7 @@ def evaluate_panic_rebound_signal(
     return {
         "schema": "ar2_panic_rebound_signal/1",
         "strategy_id": "AR4.6_Panic_30m_AB",
-        "strategy_version": "AR4.7",
+        "strategy_version": "AR4.8",
         "panic_leg_mode": "AR4.6_PANIC_30M_AB",
         "as_of": datetime.now(BJ_TZ).isoformat(timespec="seconds"),
         "status": status,

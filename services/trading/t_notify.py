@@ -65,7 +65,7 @@ def get_ar45_buy_gate_status(*, force_refresh: bool = False) -> dict[str, Any]:
             "reason": "ok" if allow_buy else f"ar45_{regime}_no_a_stock_buy",
         }
     except Exception as exc:  # noqa: BLE001
-        logger.warning("[t_notify] 查询 AR4.7 总闸门异常，按 fail-closed 拦截买入信号: %s", exc)
+        logger.warning("[t_notify] 查询 AR4.8 总闸门异常，按 fail-closed 拦截买入信号: %s", exc)
         res = {
             "allow_buy": False,
             "regime": "unknown_fail_closed",
@@ -428,9 +428,9 @@ def format_draft_message(
     if rsi5 is not None or rsi15 is not None:
         lines.append(f"- **实时指标**：RSI15m=`{rsi15 if rsi15 is not None else '—'}` / RSI5m=`{rsi5 if rsi5 is not None else '—'}` / VWAP=`{vwap if vwap is not None else '—'}`")
     if gate_info and gate_info.get("regime_label"):
-        lines.append(f"- **AR4.7 大盘状态**：`{gate_info['regime_label']}`")
+        lines.append(f"- **AR4.8 大盘状态**：`{gate_info['regime_label']}`")
     if not is_buy:
-        lines.append("- **提示**：高抛减仓/反T卖点参考（若为非 AR4.7 历史旧底仓，优先按实战交易台清退）。")
+        lines.append("- **提示**：高抛减仓/反T卖点参考（若为非 AR4.8 历史旧底仓，优先按实战交易台清退）。")
     else:
         lines.append("- **提示**：单向提醒，请结合同花顺盘口与「资金账号与做T」确认后手动操作。")
     return title, "\n".join(lines)
@@ -535,7 +535,7 @@ def poll_and_push_new_drafts_once(
             notified.add(did)
             state_dirty = True
             logger.info(
-                "[t_notify] AR4.7 总闸门拦截冲突 buy-T 信号 %s (%s, regime=%s)",
+                "[t_notify] AR4.8 总闸门拦截冲突 buy-T 信号 %s (%s, regime=%s)",
                 did,
                 code6,
                 gate_info.get("regime"),
