@@ -2574,9 +2574,9 @@ def serve(
     )
     scheduler.add_job(
         lambda: _run_acct1_ar45_advisor_job("intraday"),
-        trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour="9-11,13-14", minute="5,15,25,35,45,55", timezone=BEIJING_TZ),
+        trigger=_Ar45SyncCronTrigger(day_of_week=CRON_DAY_OF_WEEK, hour="9-11,13-14", minute="1,16,31,41,46", timezone=BEIJING_TZ),
         id="acct1_ar45_intraday",
-        name="acct1 AR4.8 盘中实时买卖提醒（工作日 09:35~14:50 每10m）",
+        name="acct1 AR4.8 盘中实时买卖提醒（对齐15m/30m收盘后1分钟 09:46~14:46）",
         max_instances=1,
         coalesce=True,
         replace_existing=True,
@@ -2590,7 +2590,7 @@ def serve(
         coalesce=True,
         replace_existing=True,
     )
-    logger.info("调度注册：acct1_ar45_advisor (premarket=09:15 / intraday=09:35~14:50每10m / eod=15:15 Asia/Shanghai)")
+    logger.info("调度注册：acct1_ar45_advisor (premarket=09:15 / intraday=09:46~14:46对齐15m收盘+1m / eod=15:15 Asia/Shanghai)")
 
     # 注册盘前 09:05 / 09:20 + 收盘 15:08 + 晚间 20:00 同花顺双账号自动只读快照同步（根治跨日 T+1 未刷新与盘中停滞）
     def _run_eod_broker_snapshot_sync_job(stage: str) -> None:
