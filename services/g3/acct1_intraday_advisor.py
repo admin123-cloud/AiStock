@@ -43,7 +43,8 @@ PANIC_TAIL_CONFIRM_TIME = dt_time(14, 35)  # 冰点急跌保护至 14:35 尾盘�
 SMOOTH_DAILY_DONE_RATIO = 0.25   # 单票当日已人工核销卖出额 >= 总资产 25% 即视为完成当日 30% 平稳步长，不再二次催卖
 
 MORNING_START = dt_time(9, 35)
-MORNING_END = dt_time(11, 28)
+MORNING_END = dt_time(11, 35)
+MORNING_BUY_END = dt_time(11, 28)
 AFTERNOON_START = dt_time(13, 0)
 AFTERNOON_SELL_END = dt_time(14, 50)
 AFTERNOON_BUY_END = dt_time(14, 45)
@@ -209,7 +210,8 @@ def _in_intraday_session(now_bj: datetime, *, for_buy: bool = False) -> bool:
     if now_bj.weekday() >= 5:
         return False
     t = now_bj.time()
-    in_am = MORNING_START <= t <= MORNING_END
+    am_end = MORNING_BUY_END if for_buy else MORNING_END
+    in_am = MORNING_START <= t <= am_end
     pm_end = AFTERNOON_BUY_END if for_buy else AFTERNOON_SELL_END
     in_pm = AFTERNOON_START <= t <= pm_end
     return in_am or in_pm

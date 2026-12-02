@@ -556,3 +556,13 @@ def test_ar48_outward_reason_and_copy_consistency(tmp_path: Path):
         )
     assert all("AR4.8" in leg["label"] for leg in rep["legs"][:2])
     assert rep["legs"][0]["leg_id"] == "ar45_etf"
+
+
+def test_acct1_intraday_session_allows_1131_close_check_blocks_1141():
+    from services.g3.acct1_intraday_advisor import _in_intraday_session
+
+    t1131 = datetime(2026, 12, 2, 11, 31, 0, tzinfo=BJ_TZ)
+    t1141 = datetime(2026, 12, 2, 11, 41, 0, tzinfo=BJ_TZ)
+    assert _in_intraday_session(t1131, for_buy=False) is True
+    assert _in_intraday_session(t1131, for_buy=True) is False
+    assert _in_intraday_session(t1141, for_buy=False) is False
