@@ -114,3 +114,30 @@ def test_find_upgrade_popup_dismiss_matches_2116_start_using() -> None:
     assert hit is not None
     assert hit["text"] == "开始使用"
     assert hit["matched_kw"] == "开始使用"
+
+
+def test_yh_send_f12_posts_to_happ_wpf_child_without_foreground(monkeypatch) -> None:
+    """_yh_send_f12 优先向内嵌 HwndWrapper[happExe] WPF 子窗后台 PostMessageW(VK_F12)，不依赖前景焦点或物理键鼠。"""
+    posted: list[tuple[int, int, int, int]] = []
+    keybd_calls: list[int] = []
+
+    class _FakeUser32:
+        def PostMessageW(self, hwnd, msg, wparam, lparam):
+            posted.append((int(hwnd), int(msg), int(wparam), int(lparam)))
+            return 1
+
+        def keybd_event(self, vk, scan, flags, extra):
+            keybd_calls.append(int(vk))
+
+    monkeypatch.setattr(tc, "IS_WINDOWS", True)
+    monkeypatch.setattr(tc, "USER32", _FakeUser32())
+    monkeypatch.setattr(tc, "_yh_set_foreground", lambda h: {"ok": True, "via": "bg_noactivate"})
+    monkeypatch.setattr(tc, "_yh_find_happ_wpf_child", lambda h: 778899)
+    monkeypatch.setattr(tc, "_yh_note_self_injection", lambda: None)
+
+    res = tc._yh_send_f12(12345)
+    assert res["via"] == "postmessage_happ_wpf"
+    assert res["target_hwnd"] == 778899
+    assert [m[1] for m in posted] == [0x0100, 0x0101]
+    assert all(m[0] == 778899 and m[2] == tc.VK_F12 for m in posted)
+    assert keybd_calls == []

@@ -386,8 +386,16 @@ def bootstrap_cold_start(
         result["reason"] = f"{type(exc).__name__}: {exc}"
         return result
 
-    # 2) 等待主窗口出现；若被最小化到任务栏则自动恢复，若停留在主程序「登录」框则等待其自动登录，超时 fail-closed
+    # 2) 等待主窗口出现；若被最小化到任务栏则自动恢复，若缩在系统托盘（进程在但零窗口）则重新唤醒主程序
     main_win = _find_or_restore_main_window(min(main_wait, 15.0), steps)
+    if main_win is None and ensure_res.get("pids") and Path(happ_exe).is_file():
+        try:
+            tc._launch(Path(happ_exe))
+            steps.append({"step": "wake_tray_main_window"})
+            result["interacted"] = True
+            main_win = _find_or_restore_main_window(min(main_wait, 15.0), steps)
+        except Exception as exc:  # noqa: BLE001
+            steps.append({"step": "wake_tray_main_window_error", "error": f"{type(exc).__name__}: {exc}"})
     if main_win is None:
         result["status"] = "main_window_not_found"
         result["reason"] = "happ.exe 运行但未发现可见主窗口"
