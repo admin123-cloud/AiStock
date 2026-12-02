@@ -240,3 +240,75 @@ def test_regime_matrix_and_ar48_blend_stats() -> None:
     assert row["cells"]["defensive"]["cum_ret_pct"] == pytest.approx(4.0, abs=1e-6)
     assert row["cells"]["offensive"]["shielded_cum_ret_pct"] == pytest.approx(1.0, abs=1e-6)
     assert row["best_regime"] == "defensive"
+
+
+def test_ar48_defense_timing_shadow_defer_reentry_trim_and_stagger() -> None:
+    from services.mining.strategy_health_monitor import (
+        DEFENSE_ETF_TIMING_SHADOW_SPECS,
+        build_defense_etf_timing_shadow_section,
+        simulate_ar48_defense_timing_shadow,
+    )
+
+    # 构造 45 个交易日合成数据：
+    # - 511260 国债稳步微涨
+    # - 518880 黄金前 21 天横盘小幅震荡，idx=22..25 连续 4 天上冲 +2.5%/日（建立高正乖离 bias ~ +8%, daily_std20 ~ 0.01 -> bias_z > 5.0），
+    #   刚好在 idx=25（第 2 次 5 日评估重评点 prev_dt）触发 I1_z50 新买拦截暂泊现金！
+    # - idx=26..27 回撤到 MA5 以下但仍显著高于 MA20，触发次日开盘回踩切入！
+    dts = [f"2026-10-{d:02d}" for d in range(1, 32)] + [f"2026-11-{d:02d}" for d in range(1, 15)]
+    rows = []
+    gold_px = 1.00
+    for idx, d in enumerate(dts):
+        bond_px = 100.0 + idx * 0.05
+        if idx < 22:
+            gold_px = 1.00 + (0.003 if idx % 2 == 0 else -0.002)
+        elif idx in (22, 23, 24, 25):
+            gold_px *= 1.028  # 连续 4 天爬坡，累计涨幅 ~ +11.7%，bias_z ~ 7.5 > 5.0
+        elif idx in (26, 27):
+            gold_px *= 0.975  # 两日回调跌破 MA5，但仍显著高于 MA20 -> 触发回踩切入
+        else:
+            gold_px *= 1.002
+        rows.append({
+            "code": "511260.SH", "name": "十年国债ETF", "asset_class": "bond",
+            "trade_date": d, "open": bond_px, "close": bond_px,
+        })
+        rows.append({
+            "code": "518880.SH", "name": "黄金ETF", "asset_class": "gold",
+            "trade_date": d, "open": gold_px, "close": gold_px,
+        })
+    df = pd.DataFrame(rows)
+    eval_dts = dts[20:]  # 从第 21 天起开始模拟，保证前 20 日均线/波动率完整
+
+    spec_map = {s["id"]: s for s in DEFENSE_ETF_TIMING_SHADOW_SPECS}
+    res_b0 = simulate_ar48_defense_timing_shadow(df, eval_dts, spec=spec_map["ar48_etf_b0"], launch_date=eval_dts[-5])
+    res_z50 = simulate_ar48_defense_timing_shadow(df, eval_dts, spec=spec_map["ar48_etf_i1_z50"], launch_date=eval_dts[-5])
+    res_trim = simulate_ar48_defense_timing_shadow(df, eval_dts, spec=spec_map["ar48_etf_c_z50_trimz75"], launch_date=eval_dts[-5])
+    res_s2 = simulate_ar48_defense_timing_shadow(df, eval_dts, spec=spec_map["ar48_etf_c_z50_s2"], launch_date=eval_dts[-5])
+
+    assert len(res_b0["nav"]) == len(eval_dts)
+    assert res_b0["stats"]["defer_count"] == 0
+    assert res_z50["stats"]["defer_count"] >= 1
+    assert res_z50["stats"]["reentry_count"] >= 1
+    assert res_trim["stats"]["defer_count"] >= 1
+    assert res_s2["stats"]["defer_count"] >= 1
+    assert res_z50["stats"]["since_launch_ret_pct"] is not None
+
+    sec = build_defense_etf_timing_shadow_section(df, eval_dts, launch_date=eval_dts[-5])
+    assert len(sec["rows"]) == 4
+    assert len(sec["curve_120d"]) == len(eval_dts)
+    assert {r["curve_key"] for r in sec["rows"]} == {"ar48_b0", "i1_z50", "z50_trim75", "z50_s2"}
+
+    # 专项校验 C_z50_trimz75 老仓减半逻辑：先让黄金轻微正动量并被买入持有，再连续爬坡拉出 bias_z > 7.5
+    rows_trim = []
+    px_t = 1.00
+    for idx, d in enumerate(dts):
+        if idx < 21:
+            px_t = 1.00 + idx * 0.001 + (0.0005 if idx % 2 == 0 else -0.0002)
+        elif idx in (21, 22, 23):
+            px_t *= 1.025  # 已持老仓连续拉涨出高 z 值 (>7.5)
+        else:
+            px_t *= 1.001
+        rows_trim.append({"code": "511260.SH", "name": "十年国债ETF", "asset_class": "bond", "trade_date": d, "open": 100.0 + idx * 0.002, "close": 100.0 + idx * 0.002})
+        rows_trim.append({"code": "518880.SH", "name": "黄金ETF", "asset_class": "gold", "trade_date": d, "open": px_t, "close": px_t})
+    df_trim = pd.DataFrame(rows_trim)
+    res_trim2 = simulate_ar48_defense_timing_shadow(df_trim, dts[20:], spec=spec_map["ar48_etf_c_z50_trimz75"])
+    assert res_trim2["stats"]["trim_count"] == 1  # 同锁期内只减一次，绝不连续每日重复减仓

@@ -849,6 +849,123 @@ export default function G3StrategyHealth() {
             </Card>
           </section>
 
+          {/* AR4.8 防守 ETF 买入时机影子观察室（纯前瞻纸面赛马 · 零实盘干扰） */}
+          {data.defense_etf_timing_shadow && (
+            <section className="space-y-4">
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div>
+                  <SectionTitle title="B2. AR4.8 防守 ETF 买入时机影子观察室（纯前瞻纸面赛马 · 零实盘干扰）" />
+                  <p className="mt-1 text-xs text-zinc-400">{data.defense_etf_timing_shadow.note}</p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <Badge color="sky">前瞻起点 {data.defense_etf_timing_shadow.launch_date}</Badge>
+                  <Badge color="amber">现役 AR4.8 严格冻结 · 仅只读观察</Badge>
+                </div>
+              </div>
+
+              <Card className="p-4">
+                <div className="mb-2 text-sm font-medium text-zinc-200">
+                  近 120 个交易日 · AR4.8 防守 ETF 买入时机 4 路影子净值对比（100% 防守腿 · 单边 0.06%）
+                </div>
+                <MultiLineSvgChart
+                  data={
+                    data.defense_etf_timing_shadow.curve_120d as unknown as Array<Record<string, unknown>>
+                  }
+                  xKey="date"
+                  height={240}
+                  yDigits={2}
+                  lines={data.defense_etf_timing_shadow.rows.map((r) => ({
+                    key: r.curve_key,
+                    label: r.name,
+                    color: r.color,
+                    width: r.role === 'baseline' ? 2.4 : 2.1,
+                    dashed: r.role === 'baseline',
+                  }))}
+                />
+              </Card>
+
+              <Card className="overflow-hidden">
+                <Table>
+                  <TableHead>
+                    <TableRow>
+                      <TableHeader>影子方案 / 规则</TableHeader>
+                      <TableHeader className="text-right">20日 / 60日</TableHeader>
+                      <TableHeader className="text-right">近1年 / 卡玛</TableHeader>
+                      <TableHeader className="text-right">最大回撤</TableHeader>
+                      <TableHeader className="text-right">60日超额 vs 基线</TableHeader>
+                      <TableHeader className="text-right">前瞻累计（自起点）</TableHeader>
+                      <TableHeader>今日影子持仓 / 暂泊现金 / 待回踩队列</TableHeader>
+                      <TableHeader className="text-right">暂缓 / 回踩 / 减半 / 单数</TableHeader>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {data.defense_etf_timing_shadow.rows.map((r) => (
+                      <TableRow key={r.id}>
+                        <TableCell>
+                          <div className="flex items-center gap-2">
+                            <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-full" style={{ backgroundColor: r.color }} />
+                            <span className="font-medium text-zinc-100">{r.name}</span>
+                            <Badge color={r.role === 'baseline' ? 'amber' : 'sky'}>
+                              {r.role === 'baseline' ? '现役防守基线' : '前瞻影子'}
+                            </Badge>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-zinc-400">{r.desc}</div>
+                          <div className="text-[10px] text-zinc-500">{r.exec_model}</div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          <div className={pnlColor(r.ret_20d_pct)}>{fmtSigned(r.ret_20d_pct)}</div>
+                          <div className={`text-[11px] ${pnlColor(r.ret_60d_pct)}`}>{fmtSigned(r.ret_60d_pct)}</div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          <div className={`font-semibold ${pnlColor(r.ret_1y_pct)}`}>{fmtSigned(r.ret_1y_pct)}</div>
+                          {r.calmar_1y != null && <div className="text-[10px] text-zinc-500">Calmar {r.calmar_1y.toFixed(2)}</div>}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs text-emerald-400">
+                          {r.max_dd_1y_pct.toFixed(1)}%
+                        </TableCell>
+                        <TableCell className={`text-right font-mono text-xs font-semibold ${pnlColor(r.excess_vs_ar48_b0_60d_pct)}`}>
+                          {fmtSigned(r.excess_vs_ar48_b0_60d_pct)}
+                        </TableCell>
+                        <TableCell className={`text-right font-mono text-xs font-semibold ${pnlColor(r.since_launch_ret_pct)}`}>
+                          {r.since_launch_ret_pct != null ? fmtSigned(r.since_launch_ret_pct) : '待积累'}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1">
+                            {r.current_holdings.map((h) => (
+                              <span key={h.ts_code} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-sky-300">
+                                {h.name} {h.weight_pct}%
+                              </span>
+                            ))}
+                            {r.cash_park_pct > 0 && (
+                              <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-300 ring-1 ring-amber-500/30">
+                                暂泊现金 {r.cash_park_pct}%
+                              </span>
+                            )}
+                          </div>
+                          {r.pending_deferred.length > 0 && (
+                            <div className="mt-1 space-y-0.5">
+                              {r.pending_deferred.map((pdItem) => (
+                                <div key={pdItem.ts_code} className="text-[10px] text-amber-200/90">
+                                  等回踩：{pdItem.name} ({pdItem.deferred_weight_pct}%) · z={pdItem.latest_bias_z} · 现价 {pdItem.latest_close} / MA5 {pdItem.ma5} / MA20 {pdItem.ma20}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-[11px] text-zinc-300">
+                          <div>
+                            {r.defer_count} / {r.reentry_count} / {r.trim_count}
+                          </div>
+                          <div className="text-[10px] text-zinc-500">{r.order_count} 笔</div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </Card>
+            </section>
+          )}
+
           {/* Section C: 策略生命体征心电图（4大硬核监控指标） */}
           <section className="space-y-4">
             <div>

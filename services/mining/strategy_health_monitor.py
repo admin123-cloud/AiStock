@@ -47,6 +47,66 @@ CACHE_TTL_SEC = 900.0
 B0_SAFE_BONDS = ("511260.SH", "511010.SH")
 B0_EXCLUDED_HK = frozenset({"513180.SH", "513050.SH", "159920.SZ"})
 
+DEFENSE_ETF_TIMING_SHADOW_LAUNCH_DATE = "2026-12-02"
+DEFENSE_ETF_TIMING_SHADOW_SPECS: list[dict[str, Any]] = [
+    {
+        "id": "ar48_etf_b0",
+        "curve_key": "ar48_b0",
+        "name": "AR4.8 现役防守基线（AllVol_18% · 5日锁）",
+        "role": "baseline",
+        "color": "#f59e0b",
+        "exec_model": "RAM Top2 逆波 + AllVol_18% + 5日轮动锁",
+        "desc": "现役 15 只核心 ETF（含豆粕/南向港科过滤）按风险调整动量 Top2 逆波配权，超 18% 年化波动配国债",
+        "defer_z": 0.0,
+        "trim_z": 0.0,
+        "n_tranches": 1,
+        "stagger_offset": 2,
+        "min_drift": 0.10,
+    },
+    {
+        "id": "ar48_etf_i1_z50",
+        "curve_key": "i1_z50",
+        "name": "影子① · I1_z50（动态乖离 z>5.0 暂泊现金）",
+        "role": "shadow",
+        "color": "#38bdf8",
+        "exec_model": "新买/加仓 z>5.0 暂泊现金 -> <=MA5 或 <=2.5 切入",
+        "desc": "极简 1 参动态乖离防追高：保留 5 日卖出锁，仅拦截脉冲追高并在站稳 MA20 回踩后再买",
+        "defer_z": 5.0,
+        "trim_z": 0.0,
+        "n_tranches": 1,
+        "stagger_offset": 2,
+        "min_drift": 0.10,
+    },
+    {
+        "id": "ar48_etf_c_z50_trimz75",
+        "curve_key": "z50_trim75",
+        "name": "影子② · C_z50_trimz75（z>5.0 暂泊 + z>7.5 老仓减半）",
+        "role": "shadow",
+        "color": "#a855f7",
+        "exec_model": "买侧 z>5.0 暂泊 + 老仓极端 z>7.5 减半锁利",
+        "desc": "买侧防追高 + 极端抛物线冲顶(>7.5σ)右侧减半回现金，绝不做破 MA20 止损",
+        "defer_z": 5.0,
+        "trim_z": 7.5,
+        "n_tranches": 1,
+        "stagger_offset": 2,
+        "min_drift": 0.10,
+    },
+    {
+        "id": "ar48_etf_c_z50_s2",
+        "curve_key": "z50_s2",
+        "name": "影子③ · C_z50_s2（z>5.0 暂泊 + 2份错峰）",
+        "role": "shadow",
+        "color": "#10b981",
+        "exec_model": "2份50%切片(间隔2日错峰) + z>5.0 暂泊 · drift>=5%",
+        "desc": "2 份错峰把换仓锚点方差压半 + 动态乖离防追高，10万+大资金抗滑点最佳",
+        "defer_z": 5.0,
+        "trim_z": 0.0,
+        "n_tranches": 2,
+        "stagger_offset": 2,
+        "min_drift": 0.05,
+    },
+]
+
 SHADOW_CATEGORY_META: list[dict[str, str]] = [
     {"key": "fundamental", "label": "基本面与价值"},
     {"key": "momentum", "label": "趋势与动量"},
@@ -296,6 +356,70 @@ DEFENSE_ETF_13Y_BENCHMARK: list[dict[str, Any]] = [
         "p14_26_calmar": 0.45,
         "note": "近5年(2022~2026)最大回撤仅11.9%，2024.1微盘股灾逆势+4.9%，最稳健逃生舱基准",
     },
+    {
+        "id": "ar48_etf_13y_b0_5ph",
+        "name": "AR4.8 现役防守腿 (17ETF · 5相位均值)",
+        "rules": "AllVol_18% + RAM Top2 逆波 + 5日轮动锁 + 60日自然入池（2026-12 复审）",
+        "p14_21_cum_pct": 145.9,
+        "p14_21_ann_pct": 12.1,
+        "p14_21_dd_pct": 14.4,
+        "p22_26_cum_pct": 88.4,
+        "p22_26_ann_pct": 13.8,
+        "p22_26_dd_pct": 15.4,
+        "p14_26_cum_pct": 364.0,
+        "p14_26_ann_pct": 12.7,
+        "p14_26_dd_pct": 19.1,
+        "p14_26_calmar": 0.69,
+        "note": "13年全段纯ETF表现最强(13年5相位均值+364%)；前8年低波慢牛显著领跑防追高变体",
+    },
+    {
+        "id": "ar48_etf_13y_i1_z50",
+        "name": "影子① I1_z50 纯ETF腿 (13年5相位均值)",
+        "rules": "AR4.8 防守腿 + 新买 bias_z>5.0 暂泊现金等回踩 (影子观察，不进实盘)",
+        "p14_21_cum_pct": 119.9,
+        "p14_21_ann_pct": 10.5,
+        "p14_21_dd_pct": 13.9,
+        "p22_26_cum_pct": 86.0,
+        "p22_26_ann_pct": 13.5,
+        "p22_26_dd_pct": 15.2,
+        "p14_26_cum_pct": 310.1,
+        "p14_26_ann_pct": 11.7,
+        "p14_26_dd_pct": 18.4,
+        "p14_26_calmar": 0.67,
+        "note": "全账户(含股票)22~26跑赢基线+45pp，但前8年低波期错杀慢牛，纯ETF腿13年跑输-53.9pp，留影子观测",
+    },
+    {
+        "id": "ar48_etf_13y_z50_trim75",
+        "name": "影子② C_z50_trimz75 纯ETF腿 (13年5相位均值)",
+        "rules": "I1_z50 + 已持老仓 bias_z>7.5 右侧减半锁利 (影子观察，不进实盘)",
+        "p14_21_cum_pct": 115.3,
+        "p14_21_ann_pct": 10.2,
+        "p14_21_dd_pct": 13.8,
+        "p22_26_cum_pct": 89.8,
+        "p22_26_ann_pct": 14.0,
+        "p22_26_dd_pct": 15.2,
+        "p14_26_cum_pct": 308.7,
+        "p14_26_ann_pct": 11.6,
+        "p14_26_dd_pct": 18.0,
+        "p14_26_calmar": 0.68,
+        "note": "22~26纯ETF及全账户均为3组最高，但14~21落后-30.6pp，先放影子观察验证",
+    },
+    {
+        "id": "ar48_etf_13y_z50_s2",
+        "name": "影子③ C_z50_s2 纯ETF腿 (13年5相位均值)",
+        "rules": "I1_z50 + 非进攻期2份错峰平滑轮动 (10万+影子观察，不进实盘)",
+        "p14_21_cum_pct": 122.3,
+        "p14_21_ann_pct": 10.7,
+        "p14_21_dd_pct": 12.5,
+        "p22_26_cum_pct": 87.2,
+        "p22_26_ann_pct": 13.7,
+        "p22_26_dd_pct": 14.5,
+        "p14_26_cum_pct": 316.4,
+        "p14_26_ann_pct": 11.8,
+        "p14_26_dd_pct": 17.3,
+        "p14_26_calmar": 0.71,
+        "note": "13年全期Calmar 0.71(超B0)且将相位离散度腰斩，适合大资金留影子观测",
+    },
 ]
 
 
@@ -509,6 +633,463 @@ def _simulate_etf_defense_series(
         if w > 0.005
     ]
     return pd.Series(navs, index=dates, dtype=np.float64), cur_holdings
+
+
+def simulate_ar48_defense_timing_shadow(
+    etf_raw: pd.DataFrame,
+    eval_dates: list[str],
+    *,
+    spec: dict[str, Any],
+    sb20_map: dict[str, float] | None = None,
+    cost: float = 0.0006,
+    launch_date: str = DEFENSE_ETF_TIMING_SHADOW_LAUNCH_DATE,
+) -> dict[str, Any]:
+    """在真实 stock.etf_kline_daily 上纯只读撮合 AR4.8 防守 ETF 买入/持仓时机影子策略（T-1 收盘 -> T 开盘）。"""
+    if etf_raw.empty or len(eval_dates) < 2:
+        empty_nav = pd.Series(1.0, index=eval_dates, dtype=np.float64)
+        return {
+            "nav": empty_nav,
+            "daily_rets": pd.Series(0.0, index=eval_dates, dtype=np.float64),
+            "current_holdings": [],
+            "pending_deferred": [],
+            "cash_park_pct": 0.0,
+            "stats": {
+                "defer_count": 0,
+                "reentry_count": 0,
+                "trim_count": 0,
+                "order_count": 0,
+                "turnover_oneway": 0.0,
+                "since_launch_ret_pct": None,
+            },
+        }
+
+    piv_o = etf_raw.pivot(index="trade_date", columns="code", values="open").sort_index().ffill()
+    piv_c = etf_raw.pivot(index="trade_date", columns="code", values="close").sort_index().ffill()
+    cls_map = dict(zip(etf_raw["code"].astype(str), etf_raw["asset_class"].astype(str)))
+    nm_map = dict(zip(etf_raw["code"].astype(str), etf_raw["name"].astype(str)))
+
+    r20 = piv_c.pct_change(20, fill_method=None)
+    ma5 = piv_c.rolling(5).mean()
+    ma20 = piv_c.rolling(20).mean()
+    daily_ret = piv_c.pct_change(1, fill_method=None)
+    vol20 = daily_ret.rolling(20).std() * np.sqrt(242.0)
+    daily_std20 = daily_ret.rolling(20).std().clip(lower=0.003)
+    bias_z = (piv_c / ma20 - 1.0) / daily_std20
+
+    all_etfs = [str(c) for c in piv_c.columns]
+    non_cn_broad = [c for c in all_etfs if cls_map.get(c) != "cn_broad"]
+    bond_codes = set(B0_SAFE_BONDS) | {"511090.SH"}
+    hk_codes = {"513180.SH", "513050.SH"}
+
+    def _safe_bond(dt: str) -> str:
+        for bc in B0_SAFE_BONDS:
+            if bc in piv_c.columns and dt in piv_c.index and pd.notna(piv_c.loc[dt, bc]):
+                return bc
+        bonds = [c for c in non_cn_broad if cls_map.get(c) == "bond"]
+        return bonds[0] if bonds else "511260.SH"
+
+    def _pick_ar48_def(prev_dt: str) -> dict[str, float]:
+        bond_c = _safe_bond(prev_dt)
+        if prev_dt not in piv_c.index:
+            return {bond_c: 1.0}
+        c_row = piv_c.loc[prev_dt]
+        m_row = ma20.loc[prev_dt]
+        r_row = r20.loc[prev_dt]
+        v_row = vol20.loc[prev_dt]
+        sb20 = _safe_float((sb20_map or {}).get(prev_dt), 0.0)
+
+        out: list[tuple[str, float, float]] = []
+        for c in non_cn_broad:
+            px, mv, rv, vv = c_row.get(c), m_row.get(c), r_row.get(c), v_row.get(c)
+            if any(pd.isna(x) for x in (px, mv, rv, vv)) or float(px) <= 0 or float(mv) <= 0:
+                continue
+            if float(px) <= float(mv) or float(rv) <= 0.0:
+                continue
+            if c in hk_codes and sb20 < 0.0:
+                continue
+            sc = float(rv) / (float(vv) + 0.05)
+            if c in hk_codes and sb20 >= 600.0:
+                sc *= 1.25
+            out.append((c, sc, max(0.04, float(vv))))
+        out.sort(key=lambda x: x[1], reverse=True)
+        top = out[:2]
+        if not top:
+            return {bond_c: 1.0}
+        if len(top) >= 2:
+            ivs = [1.0 / v for _, _, v in top]
+            siv = sum(ivs)
+            weights = {c: iv / siv for (c, _, _), iv in zip(top, ivs)}
+        else:
+            weights = {top[0][0]: 1.0}
+
+        # AllVol_18%：非利率债年化波动超过 18% 按比例减配，差额归 511260 国债
+        scaled: dict[str, float] = {}
+        bond_add = 0.0
+        for c, w in weights.items():
+            if c in bond_codes:
+                scaled[c] = scaled.get(c, 0.0) + w
+            else:
+                vv = float(v_row.get(c, 0.20)) if pd.notna(v_row.get(c)) else 0.20
+                mult = min(1.0, 0.18 / max(0.05, vv))
+                scaled[c] = scaled.get(c, 0.0) + w * mult
+                bond_add += w * (1.0 - mult)
+        if bond_add > 0.01:
+            scaled[bond_c] = scaled.get(bond_c, 0.0) + bond_add
+        return scaled
+
+    defer_z = float(spec.get("defer_z") or 0.0)
+    trim_z = float(spec.get("trim_z") or 0.0)
+    n_tranches = int(spec.get("n_tranches") or 1)
+    stagger_offset = int(spec.get("stagger_offset") or 2)
+    min_drift = float(spec.get("min_drift") or 0.10)
+
+    def _val_at(panel: pd.DataFrame, dt: str, ec: str) -> float | None:
+        if dt in panel.index and ec in panel.columns:
+            v = panel.loc[dt, ec]
+            if pd.notna(v):
+                return float(v)
+        return None
+
+    def _px_open(dt: str, ec: str) -> float:
+        v = _val_at(piv_o, dt, ec)
+        if v is not None and v > 0:
+            return v
+        vc = _val_at(piv_c, dt, ec)
+        return float(vc) if (vc is not None and vc > 0) else 0.0
+
+    def _px_close(dt: str, ec: str) -> float:
+        v = _val_at(piv_c, dt, ec)
+        if v is not None and v > 0:
+            return v
+        return _px_open(dt, ec)
+
+    def _recalc_slice(sl: dict[str, Any]) -> None:
+        eff: dict[str, float] = {}
+        cw = 0.0
+        for ec, rw in sl["raw"].items():
+            dw = float(sl["pending"].get(ec, 0.0))
+            rem = max(0.0, rw - dw)
+            tw = float(sl["trimmed"].get(ec, 0.0))
+            rem2 = max(0.0, rem - tw)
+            if rem2 > 1e-9:
+                eff[ec] = eff.get(ec, 0.0) + rem2
+            cw += dw + (rem - rem2)
+        sl["eff"] = eff
+        sl["cash_w"] = cw
+
+    def _build_slice(prev_dt: str, raw_t: dict[str, float], cur_w_map: dict[str, float]) -> dict[str, Any]:
+        nonlocal defer_count
+        eff: dict[str, float] = {}
+        pending: dict[str, float] = {}
+        cw = 0.0
+        for ec, rw in raw_t.items():
+            if rw <= 1e-9:
+                continue
+            if defer_z <= 0.0 or ec in bond_codes:
+                eff[ec] = eff.get(ec, 0.0) + rw
+                continue
+            new_buy_w = max(0.0, rw - float(cur_w_map.get(ec, 0.0)))
+            bz = _val_at(bias_z, prev_dt, ec)
+            if new_buy_w > 0.02 and bz is not None and bz > defer_z:
+                imm_w = rw - new_buy_w
+                if imm_w > 1e-9:
+                    eff[ec] = eff.get(ec, 0.0) + imm_w
+                pending[ec] = new_buy_w
+                cw += new_buy_w
+                defer_count += 1
+            else:
+                eff[ec] = eff.get(ec, 0.0) + rw
+        return {"raw": dict(raw_t), "pending": pending, "trimmed": {}, "eff": eff, "cash_w": cw}
+
+    def _pullback_hit(prev_dt: str, ec: str) -> bool:
+        cp = _val_at(piv_c, prev_dt, ec)
+        m20p = _val_at(ma20, prev_dt, ec)
+        if cp is None or m20p is None or m20p <= 0 or cp <= m20p:
+            return False
+        bz = _val_at(bias_z, prev_dt, ec)
+        if bz is not None and bz <= defer_z * 0.5:
+            return True
+        m5p = _val_at(ma5, prev_dt, ec)
+        return bool(m5p is not None and cp <= m5p)
+
+    cash = 1.0
+    shares: dict[str, float] = {}
+    tgt: dict[str, float] = {}
+    intended_cash_w = 0.0
+    slices: list[dict[str, Any]] = []
+    days_rebal = 5
+    s2_counter = 0
+    navs = [1.0]
+
+    defer_count = 0
+    reentry_count = 0
+    trim_count = 0
+    order_count = 0
+    turnover_oneway = 0.0
+
+    for i in range(1, len(eval_dates)):
+        prev_dt, dt = eval_dates[i - 1], eval_dates[i]
+        eq_o = cash + sum(sh * _px_open(dt, c) for c, sh in shares.items() if sh > 1e-12)
+        cur_w = {c: (sh * _px_open(dt, c)) / eq_o for c, sh in shares.items() if eq_o > 1e-9 and sh > 1e-12}
+
+        reentry_fired = False
+        trim_fired = False
+        need_eval = False
+        refresh_idxs: list[int] = []
+
+        if n_tranches == 1:
+            days_rebal += 1
+            if days_rebal >= 5 or not slices:
+                raw_now = _pick_ar48_def(prev_dt)
+                slices = [_build_slice(prev_dt, raw_now, cur_w)]
+                days_rebal = 0
+                need_eval = True
+        else:
+            if len(slices) != 2:
+                raw_now = _pick_ar48_def(prev_dt)
+                slices = [_build_slice(prev_dt, raw_now, cur_w), _build_slice(prev_dt, raw_now, cur_w)]
+                s2_counter = 0
+                need_eval = True
+                refresh_idxs = [0, 1]
+            else:
+                s2_counter += 1
+                cyc = s2_counter % 5
+                if cyc == 0:
+                    refresh_idxs.append(0)
+                if cyc == stagger_offset:
+                    refresh_idxs.append(1)
+                if refresh_idxs:
+                    raw_now = _pick_ar48_def(prev_dt)
+                    for idx in refresh_idxs:
+                        slices[idx] = _build_slice(prev_dt, raw_now, cur_w)
+                    need_eval = True
+
+        for sl_idx, sl in enumerate(slices):
+            if need_eval and (n_tranches == 1 or sl_idx in refresh_idxs):
+                continue
+            changed = False
+            if sl["pending"]:
+                hits = [ec for ec in list(sl["pending"].keys()) if _pullback_hit(prev_dt, ec)]
+                for ec in hits:
+                    sl["pending"].pop(ec, None)
+                    reentry_count += 1
+                    reentry_fired = True
+                    changed = True
+            if trim_z > 0.0:
+                for ec, ew in list(sl["eff"].items()):
+                    if ew > 0.05 and ec not in bond_codes and ec not in sl["trimmed"]:
+                        bz = _val_at(bias_z, prev_dt, ec)
+                        if bz is not None and bz > trim_z:
+                            sl["trimmed"][ec] = ew * 0.50
+                            trim_count += 1
+                            trim_fired = True
+                            changed = True
+            if changed:
+                _recalc_slice(sl)
+
+        if len(slices) == 1:
+            tgt = dict(slices[0]["eff"])
+            intended_cash_w = float(slices[0]["cash_w"])
+        elif len(slices) == 2:
+            agg_w: dict[str, float] = {}
+            agg_c = 0.0
+            for sl in slices:
+                for ec, wv in sl["eff"].items():
+                    agg_w[ec] = agg_w.get(ec, 0.0) + wv * 0.5
+                agg_c += float(sl["cash_w"]) * 0.5
+            tgt = agg_w
+            intended_cash_w = agg_c
+
+        cur_cash_w = (cash / eq_o) if eq_o > 1e-9 else 0.0
+        drift = sum(abs(cur_w.get(c, 0.0) - tgt.get(c, 0.0)) for c in set(cur_w) | set(tgt)) + (
+            abs(cur_cash_w - intended_cash_w) if intended_cash_w > 0.0 else 0.0
+        )
+        unintended_cash = max(0.0, cash - eq_o * intended_cash_w)
+        need_trade = need_eval or reentry_fired or trim_fired or (unintended_cash > eq_o * 0.03) or (drift >= min_drift)
+
+        if need_trade and eq_o > 1e-6 and (tgt or intended_cash_w > 0.0):
+            for c in list(shares.keys()):
+                op = _px_open(dt, c)
+                if op <= 0:
+                    continue
+                cur_v = shares[c] * op
+                tgt_v = eq_o * tgt.get(c, 0.0)
+                if reentry_fired and (not trim_fired) and tgt_v > 1e-6 and abs(cur_v - tgt_v) < 0.01 * eq_o:
+                    continue
+                if cur_v - tgt_v > 1e-6:
+                    s_sh = min(shares[c], (cur_v - tgt_v) / op)
+                    gross = s_sh * op
+                    shares[c] -= s_sh
+                    cash += gross * (1.0 - cost)
+                    turnover_oneway += gross
+                    order_count += 1
+                    if shares[c] <= 1e-12:
+                        del shares[c]
+
+            buy_needs: dict[str, float] = {}
+            tot_n = 0.0
+            for c, w in tgt.items():
+                op = _px_open(dt, c)
+                if op <= 0 or w <= 0:
+                    continue
+                cur_v = shares.get(c, 0.0) * op
+                tgt_v = eq_o * w
+                if reentry_fired and (not trim_fired) and abs(tgt_v - cur_v) < 0.01 * eq_o:
+                    continue
+                gap = tgt_v - cur_v
+                if gap > 1e-6:
+                    buy_needs[c] = gap
+                    tot_n += gap
+
+            avail_buy = max(0.0, cash - eq_o * intended_cash_w)
+            if tot_n > 1e-6 and avail_buy > 1e-6:
+                sc_f = min(1.0, avail_buy / tot_n)
+                for c, bn in buy_needs.items():
+                    op = _px_open(dt, c)
+                    sp = min(avail_buy, bn * sc_f)
+                    if sp > 1e-9 and op > 0:
+                        shares[c] = shares.get(c, 0.0) + (sp * (1.0 - cost)) / op
+                        cash -= sp
+                        avail_buy = max(0.0, avail_buy - sp)
+                        turnover_oneway += sp
+                        order_count += 1
+
+        eq_c = cash + sum(sh * _px_close(dt, c) for c, sh in shares.items() if sh > 1e-12)
+        navs.append(eq_c)
+
+    nav_s = pd.Series(navs, index=eval_dates, dtype=np.float64)
+    daily_rets = nav_s.pct_change().fillna(0.0)
+
+    # 严格从 launch_date 起算纯前瞻纸面累计收益
+    launch_ret_pct: float | None = None
+    launch_dates = [d for d in eval_dates if d >= launch_date]
+    if launch_dates and float(nav_s.loc[launch_dates[0]]) > 0:
+        launch_ret_pct = round((float(nav_s.iloc[-1]) / float(nav_s.loc[launch_dates[0]]) - 1.0) * 100.0, 2)
+
+    cur_holdings = [
+        {"code": c.split(".")[0], "ts_code": c, "name": nm_map.get(c, c), "weight_pct": round(w * 100.0, 1)}
+        for c, w in sorted(tgt.items(), key=lambda x: x[1], reverse=True)
+        if w > 0.005
+    ]
+
+    last_dt = eval_dates[-1]
+    sl_weight = 1.0 / max(1, len(slices))
+    pending_agg: dict[str, float] = {}
+    for sl in slices:
+        for ec, dw in sl.get("pending", {}).items():
+            pending_agg[ec] = pending_agg.get(ec, 0.0) + float(dw) * sl_weight
+    pending_deferred = [
+        {
+            "code": ec.split(".")[0],
+            "ts_code": ec,
+            "name": nm_map.get(ec, ec),
+            "deferred_weight_pct": round(dw * 100.0, 1),
+            "latest_bias_z": round(_safe_float(_val_at(bias_z, last_dt, ec)), 2),
+            "latest_close": round(_safe_float(_val_at(piv_c, last_dt, ec)), 3),
+            "ma5": round(_safe_float(_val_at(ma5, last_dt, ec)), 3),
+            "ma20": round(_safe_float(_val_at(ma20, last_dt, ec)), 3),
+        }
+        for ec, dw in sorted(pending_agg.items(), key=lambda x: x[1], reverse=True)
+        if dw > 0.005
+    ]
+
+    return {
+        "nav": nav_s,
+        "daily_rets": daily_rets,
+        "current_holdings": cur_holdings,
+        "pending_deferred": pending_deferred,
+        "cash_park_pct": round(intended_cash_w * 100.0, 1),
+        "stats": {
+            "defer_count": int(defer_count),
+            "reentry_count": int(reentry_count),
+            "trim_count": int(trim_count),
+            "order_count": int(order_count),
+            "turnover_oneway": round(turnover_oneway, 2),
+            "since_launch_ret_pct": launch_ret_pct,
+        },
+    }
+
+
+def build_defense_etf_timing_shadow_section(
+    etf_raw: pd.DataFrame,
+    eval_dates: list[str],
+    *,
+    sb20_map: dict[str, float] | None = None,
+    launch_date: str = DEFENSE_ETF_TIMING_SHADOW_LAUNCH_DATE,
+) -> dict[str, Any]:
+    """构建 AR4.8 防守 ETF 买入时机 4 路影子赛马数据包（供 /g3/strategy-health 展示）。"""
+    sim_by_id: dict[str, dict[str, Any]] = {}
+    for sp in DEFENSE_ETF_TIMING_SHADOW_SPECS:
+        sim_by_id[sp["id"]] = simulate_ar48_defense_timing_shadow(
+            etf_raw, eval_dates, spec=sp, sb20_map=sb20_map, launch_date=launch_date
+        )
+
+    b0_nav = sim_by_id["ar48_etf_b0"]["nav"]
+    b0_r60 = _nav_period_ret(b0_nav, 60) or 0.0
+
+    rows: list[dict[str, Any]] = []
+    for sp in DEFENSE_ETF_TIMING_SHADOW_SPECS:
+        res = sim_by_id[sp["id"]]
+        s_nav: pd.Series = res["nav"]
+        r5 = _nav_period_ret(s_nav, 5)
+        r20 = _nav_period_ret(s_nav, 20)
+        r60 = _nav_period_ret(s_nav, 60)
+        r120 = _nav_period_ret(s_nav, 120)
+        r_1y = round((float(s_nav.iloc[-1] / s_nav.iloc[0]) - 1.0) * 100.0, 2) if len(s_nav) >= 2 and float(s_nav.iloc[0]) > 0 else 0.0
+        dd_1y = _nav_max_dd(s_nav)
+        calmar_1y = round(r_1y / max(0.5, dd_1y), 2) if dd_1y > 0 else (round(r_1y, 2) if r_1y > 0 else 0.0)
+        exc_60 = round(float(r60 - b0_r60), 2) if r60 is not None else None
+        st = res["stats"]
+        rows.append({
+            "id": sp["id"],
+            "curve_key": sp["curve_key"],
+            "name": sp["name"],
+            "role": sp["role"],
+            "color": sp["color"],
+            "exec_model": sp["exec_model"],
+            "desc": sp["desc"],
+            "ret_5d_pct": r5,
+            "ret_20d_pct": r20,
+            "ret_60d_pct": r60,
+            "ret_120d_pct": r120,
+            "ret_1y_pct": r_1y,
+            "max_dd_1y_pct": dd_1y,
+            "calmar_1y": calmar_1y,
+            "excess_vs_ar48_b0_60d_pct": exc_60,
+            "since_launch_ret_pct": st["since_launch_ret_pct"],
+            "cash_park_pct": res["cash_park_pct"],
+            "current_holdings": res["current_holdings"],
+            "pending_deferred": res["pending_deferred"],
+            "defer_count": st["defer_count"],
+            "reentry_count": st["reentry_count"],
+            "trim_count": st["trim_count"],
+            "order_count": st["order_count"],
+            "turnover_oneway": st["turnover_oneway"],
+        })
+
+    tail_dts = eval_dates[-120:] if len(eval_dates) > 120 else eval_dates
+    curve_120d: list[dict[str, Any]] = []
+    if tail_dts:
+        base_vals = {
+            sp["curve_key"]: max(1e-6, float(sim_by_id[sp["id"]]["nav"].loc[tail_dts[0]]))
+            for sp in DEFENSE_ETF_TIMING_SHADOW_SPECS
+        }
+        for d in tail_dts:
+            pt: dict[str, Any] = {"date": d}
+            for sp in DEFENSE_ETF_TIMING_SHADOW_SPECS:
+                ck = sp["curve_key"]
+                pt[ck] = round(float(sim_by_id[sp["id"]]["nav"].loc[d]) / base_vals[ck], 4)
+            curve_120d.append(pt)
+
+    return {
+        "launch_date": launch_date,
+        "note": (
+            f"纯前瞻纸面影子观察（起点 {launch_date} · 零实盘干扰）：13年跨牛熊暂未通过普适门槛，"
+            "现役 AR4.8 严格冻结不动，仅观察 I1_z50 / C_z50_trimz75 / C_z50_s2 在未来真行情中的实时防追高效果。"
+        ),
+        "rows": rows,
+        "curve_120d": curve_120d,
+    }
 
 
 def compute_rolling_pf_stats(trades: list[dict[str, Any]], window: int = 15) -> dict[str, Any]:
@@ -1262,6 +1843,20 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         """,
         timeout=30,
     )
+
+    try:
+        sb_raw = _ch_query_df(
+            f"""
+            SELECT toString(trade_date) AS trade_date, sb_net_20d_yi
+            FROM stock.ar4_southbound_daily FINAL
+            WHERE trade_date >= '{since_dt}'
+            ORDER BY trade_date
+            """,
+            timeout=20,
+        )
+        sb20_map = dict(zip(sb_raw["trade_date"].astype(str), pd.to_numeric(sb_raw["sb_net_20d_yi"], errors="coerce").fillna(0.0))) if not sb_raw.empty else {}
+    except Exception:
+        sb20_map = {}
 
     # 2. 向量化计算全市场因果特征（利用 stock_dividend_events 因果除权，避免历史 change_pct 字段污染）
     kd["code"] = kd["code"].astype(str)
@@ -2222,6 +2817,7 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
             "summary": bench_summary,
             "diagnostics": diagnostics,
         },
+        "defense_etf_timing_shadow": build_defense_etf_timing_shadow_section(etf_raw, eval_dates, sb20_map=sb20_map),
         "defense_etf_13y_benchmark": DEFENSE_ETF_13Y_BENCHMARK,
     }
 

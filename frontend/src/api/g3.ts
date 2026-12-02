@@ -2549,6 +2549,46 @@ export interface G3StrategyHealthReport {
     }
     diagnostics?: Record<string, ShadowStrategyDiagnostics>
   }
+  defense_etf_timing_shadow?: {
+    launch_date: string
+    note: string
+    rows: Array<{
+      id: string
+      curve_key: string
+      name: string
+      role: string
+      color: string
+      exec_model: string
+      desc: string
+      ret_5d_pct?: number | null
+      ret_20d_pct?: number | null
+      ret_60d_pct?: number | null
+      ret_120d_pct?: number | null
+      ret_1y_pct: number
+      max_dd_1y_pct: number
+      calmar_1y?: number | null
+      excess_vs_ar48_b0_60d_pct?: number | null
+      since_launch_ret_pct?: number | null
+      cash_park_pct: number
+      current_holdings: Array<{ code: string; ts_code: string; name: string; weight_pct: number }>
+      pending_deferred: Array<{
+        code: string
+        ts_code: string
+        name: string
+        deferred_weight_pct: number
+        latest_bias_z: number
+        latest_close: number
+        ma5: number
+        ma20: number
+      }>
+      defer_count: number
+      reentry_count: number
+      trim_count: number
+      order_count: number
+      turnover_oneway: number
+    }>
+    curve_120d: Array<Record<string, string | number>>
+  }
   defense_etf_13y_benchmark: Array<{
     id: string
     name: string
