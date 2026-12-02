@@ -455,6 +455,22 @@ def bootstrap_cold_start(
                     result["interacted"] = True
                     time.sleep(0.45)
                     existing_panels = tc._yh_enum_panels()
+        if not existing_panels:
+            hidden_panel_fn = getattr(tc, "_yh_enum_hidden_panels", None)
+            if callable(hidden_panel_fn):
+                try:
+                    hidden_panels = hidden_panel_fn() or []
+                except Exception:  # noqa: BLE001
+                    hidden_panels = []
+                if hidden_panels and tc.IS_WINDOWS and tc.USER32 is not None:
+                    ph = int(hidden_panels[0]["hwnd"])
+                    tc.USER32.ShowWindow(ph, 4)  # SW_SHOWNOACTIVATE 免抢前台恢复被隐藏面板
+                    if hasattr(tc.USER32, "IsIconic") and tc.USER32.IsIconic(ph):
+                        tc.USER32.ShowWindow(ph, 9)
+                    steps.append({"step": "restore_hidden_panel", "hwnd": ph, "title": hidden_panels[0].get("title")})
+                    result["interacted"] = True
+                    time.sleep(0.45)
+                    existing_panels = tc._yh_enum_panels()
         if existing_panels and not tc._yh_uia_login_page(existing_panels[0]["hwnd"]):
             steps.append({
                 "step": "ro_chain_ready",

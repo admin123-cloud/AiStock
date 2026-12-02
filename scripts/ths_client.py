@@ -2371,6 +2371,37 @@ def _yh_enum_minimized_panels() -> list[dict[str, Any]]:
     return out
 
 
+def _yh_enum_hidden_panels() -> list[dict[str, Any]]:
+    """枚举被同花顺主程序隐藏（SW_HIDE / IsWindowVisible=False）的真实 xiadan 交易面板。"""
+    _require_windows()
+    pids = set(_pids_of(YH_PANEL_PROCESS))
+    out: list[dict[str, Any]] = []
+    for hwnd in _top_level_windows():
+        if _process_id(hwnd) not in pids or _is_visible(hwnd):
+            continue
+        title = _window_text(hwnd)
+        if "网上股票交易" not in title:
+            continue
+        left, top, right, bottom = _rect(hwnd)
+        width, height = right - left, bottom - top
+        if width < 600 or height < 400:
+            continue
+        cls = _yh_class_name(hwnd)
+        if _yh_is_promo_dialog(int(hwnd), title, cls):
+            continue
+        out.append({
+            "hwnd": int(hwnd),
+            "pid": int(_process_id(hwnd)),
+            "rect": [left, top, right, bottom],
+            "width": width,
+            "height": height,
+            "title": title,
+            "hidden": True,
+        })
+    out.sort(key=lambda w: -(w["width"] * w["height"]))
+    return out
+
+
 def _yh_set_foreground(hwnd: int) -> dict[str, Any]:
     """零抢前台安全准备：严禁 SetForegroundWindow / SwitchToThisWindow；仅最小化时后台展开。"""
     _require_windows()

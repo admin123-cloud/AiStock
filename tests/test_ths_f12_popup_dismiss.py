@@ -198,3 +198,25 @@ def test_yh_wpf_dropdown_uia_click_uses_scan_tree_and_pattern_action(monkeypatch
     assert actions[0][0] == 36833332
     assert actions[1][0] == 9001
     assert any(s.get("step") == "uia_click_dropdown_account_acct2" for s in steps)
+
+
+def test_yh_enum_hidden_panels_finds_invisible_trade_panel_only(monkeypatch) -> None:
+    """_yh_enum_hidden_panels 仅匹配隐藏的「网上股票交易」大窗，过滤小 helper 窗与可见窗。"""
+    monkeypatch.setattr(tc, "_require_windows", lambda: None)
+    monkeypatch.setattr(tc, "_pids_of", lambda name: [27268])
+    monkeypatch.setattr(tc, "_top_level_windows", lambda: [1001, 1002, 1003, 1004])
+    monkeypatch.setattr(tc, "_process_id", lambda h: 27268)
+    monkeypatch.setattr(tc, "_is_visible", lambda h: int(h) == 1001)
+    monkeypatch.setattr(tc, "_window_text", lambda h: {1001: "网上股票交易系统5.0", 1002: "", 1003: "网上股票交易系统5.0", 1004: "网上股票交易系统5.0"}[int(h)])
+    monkeypatch.setattr(tc, "_yh_class_name", lambda h: "Afx:001B0000")
+    monkeypatch.setattr(tc, "_yh_is_promo_dialog", lambda h, t, c: False)
+    monkeypatch.setattr(tc, "_rect", lambda h: {
+        1001: (0, 0, 1118, 631),
+        1002: (0, 0, 235, 44),
+        1003: (0, 0, 300, 200),
+        1004: (124, 256, 1242, 887),
+    }[int(h)])
+
+    res = tc._yh_enum_hidden_panels()
+    assert [r["hwnd"] for r in res] == [1004]
+    assert res[0]["hidden"] is True
