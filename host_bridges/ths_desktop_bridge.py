@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -32,6 +33,7 @@ from services import t_trade_signal as tts  # noqa: E402
 BJ_TZ = timezone(timedelta(hours=8))
 DEFAULT_ROOT = Path(r"F:\Aistock\runtime\ths_read_account")
 DEFAULT_HAPP_EXE = Path(r"D:\同花顺远航\同花顺远航版\bin\happ.exe")
+_HEARTBEAT_LOCK = threading.Lock()
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any], *, retries: int = 5, retry_delay: float = 0.05) -> None:
@@ -61,16 +63,17 @@ def write_heartbeat(
     now: Optional[datetime] = None,
 ) -> None:
     stamp = (now.astimezone(BJ_TZ) if (now and now.tzinfo) else (now.replace(tzinfo=BJ_TZ) if now else datetime.now(BJ_TZ)))
-    _atomic_write_json(
-        root / "bridge_heartbeat.json",
-        {
-            "schema": "ths_desktop_bridge_heartbeat/1",
-            "state": state,
-            "active_request_id": active_request_id,
-            "pid": os.getpid(),
-            "heartbeat_at": stamp.isoformat(),
-        },
-    )
+    with _HEARTBEAT_LOCK:
+        _atomic_write_json(
+            root / "bridge_heartbeat.json",
+            {
+                "schema": "ths_desktop_bridge_heartbeat/1",
+                "state": state,
+                "active_request_id": active_request_id,
+                "pid": os.getpid(),
+                "heartbeat_at": stamp.isoformat(),
+            },
+        )
 
 
 def _export_autosync_fills_file(
@@ -280,6 +283,7 @@ def process_one_command(
     t_tracker_root: Optional[Path] = None,
     wait_idle_after_bootstrap: float = 180.0,
     now: Optional[datetime] = None,
+    heartbeat_interval_sec: float = 5.0,
 ) -> Optional[dict[str, Any]]:
     """消费 commands/ 目录下最早一条待执行指令；无指令返回 None。"""
     cmd_dir = root / "commands"
@@ -345,6 +349,19 @@ def process_one_command(
         exec_kwargs["on_heartbeat"] = lambda: write_heartbeat(
             root, state="running", active_request_id=req_id
         )
+
+    stop_hb = threading.Event()
+    hb_interval = max(0.02, float(heartbeat_interval_sec))
+
+    def _keepalive_loop() -> None:
+        while not stop_hb.wait(hb_interval):
+            try:
+                write_heartbeat(root, state="running", active_request_id=req_id)
+            except Exception:  # noqa: BLE001
+                pass
+
+    hb_thread = threading.Thread(target=_keepalive_loop, name=f"ths-hb-{req_id}", daemon=True)
+    hb_thread.start()
     try:
         multi_rep = exec_fn(**exec_kwargs)
         today_bj = (now.astimezone(BJ_TZ).date() if (now and now.tzinfo) else datetime.now(BJ_TZ).date())
@@ -372,6 +389,8 @@ def process_one_command(
             "finished_at": datetime.now(BJ_TZ).isoformat(),
         }
     finally:
+        stop_hb.set()
+        hb_thread.join(timeout=1.0)
         write_heartbeat(root, state="idle", active_request_id=None, now=now)
 
     _atomic_write_json(done_dir / req_path.name, result)

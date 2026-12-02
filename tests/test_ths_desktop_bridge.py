@@ -135,3 +135,35 @@ class TestThsDesktopBridge:
         assert res2 is not None and res2["l2_closure_sync"]["acct1"]["applied_buys"] == 0
         assert res2["l2_closure_sync"]["acct1"]["idempotent_skipped"] == 1
         assert int(load_state(t_root, date(2026, 11, 19)).open_t("002015")["qty"]) == 2000
+
+    def test_bridge_refreshes_heartbeat_in_background_during_long_cold_start(self, tmp_path):
+        """冷启动或长时间采集期间即使 runner 未触发 on_heartbeat，后台线程也必须持续保活 bridge_heartbeat.json。"""
+        import time
+
+        root = tmp_path / "ths"
+        t_root = tmp_path / "t_tracker"
+        stale_now = datetime(2026, 12, 2, 9, 5, 0, tzinfo=BJ_TZ)
+        bridge.write_heartbeat(root, state="idle", now=stale_now)
+        enq = ba.enqueue_sync_request(accounts=["acct1"], with_fills=False, root=root, now=stale_now)
+        req_id = enq["request_id"]
+        seen_running_ts: list[str] = []
+
+        def slow_runner(**_kw):
+            time.sleep(0.18)
+            hb_doc = json.loads((root / "bridge_heartbeat.json").read_text(encoding="utf-8"))
+            seen_running_ts.append(str(hb_doc.get("heartbeat_at") or ""))
+            assert hb_doc.get("state") == "running"
+            assert hb_doc.get("active_request_id") == req_id
+            return {"status": "ok", "rc": 0, "accounts": {}}
+
+        res = bridge.process_one_command(
+            root,
+            runner=slow_runner,
+            t_tracker_root=t_root,
+            wait_idle_after_bootstrap=0.0,
+            now=stale_now,
+            heartbeat_interval_sec=0.05,
+        )
+        assert res is not None and res["rc"] == 0
+        assert len(seen_running_ts) == 1
+        assert seen_running_ts[0] != stale_now.isoformat()

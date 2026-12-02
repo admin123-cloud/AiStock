@@ -2650,7 +2650,7 @@ def serve(
             elif req_id:
                 done_rec = None
                 offline_streak = 0
-                poll_timeout_sec = 300
+                poll_timeout_sec = 540
                 poll_steps = poll_timeout_sec // 5
                 for _ in range(poll_steps):
                     time.sleep(5)
