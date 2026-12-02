@@ -1772,9 +1772,7 @@ def build_strategy_health_report(*, force_refresh: bool = False) -> dict[str, An
         f"""
         SELECT code, toString(trade_date) AS trade_date,
                toFloat32(open) AS open, toFloat32(high) AS high, toFloat32(low) AS low, toFloat32(close) AS close,
-               toFloat32(change_pct) AS change_pct,
                toFloat32(turnover_rate) AS turnover_rate,
-               toFloat32(amplitude) AS amplitude,
                toFloat64(volume) AS volume, toFloat64(amount) AS amount
         FROM stock.kline_daily FINAL
         WHERE trade_date >= '{since_dt}'
