@@ -141,3 +141,60 @@ def test_yh_send_f12_posts_to_happ_wpf_child_without_foreground(monkeypatch) -> 
     assert [m[1] for m in posted] == [0x0100, 0x0101]
     assert all(m[0] == 778899 and m[2] == tc.VK_F12 for m in posted)
     assert keybd_calls == []
+
+
+def test_yh_popup_target_at_prefers_same_pid_popup_over_main(monkeypatch) -> None:
+    """点击顶栏下拉菜单项时，_yh_popup_target_at 优先命中同进程顶层悬浮 Popup 窗而非主窗。"""
+    monkeypatch.setattr(tc, "_yh_main_pids", lambda: [27744])
+    monkeypatch.setattr(tc, "_top_level_windows", lambda: [9001, 12345])
+    monkeypatch.setattr(tc, "_is_visible", lambda h: True)
+    monkeypatch.setattr(tc, "_process_id", lambda h: 27744 if int(h) in (9001, 12345) else 999)
+    monkeypatch.setattr(tc, "_window_text", lambda h: "" if int(h) == 9001 else "同花顺AI")
+    monkeypatch.setattr(tc, "_rect", lambda h: (800, 80, 1020, 220) if int(h) == 9001 else (0, 0, 1920, 1080))
+    monkeypatch.setattr(tc, "_yh_deepest_child_at", lambda h, sx, sy: int(h))
+
+    assert tc._yh_popup_target_at(12345, 883, 115) == 9001
+    assert tc._yh_popup_target_at(12345, 200, 300) == 12345
+
+
+def test_yh_wpf_dropdown_uia_click_uses_scan_tree_and_pattern_action(monkeypatch) -> None:
+    """_yh_wpf_dropdown_uia_click 通过 UIABackend.scan_tree + perform_pattern_action 触发已登录项。"""
+    actions: list[tuple[int, dict, str]] = []
+
+    class _FakeUia:
+        def scan_tree(self, hwnd, *, max_depth=5, max_nodes=400, visible_only=True, timeout_sec=5.0):
+            if int(hwnd) == 36833332:
+                return ([{"name": "广发证券－曾*▼", "automation_id": "btnTrade"}], {})
+            return ([{"name": "广发证券-王*美 (已登录)", "automation_id": "itemAcct2"}], {})
+
+        def perform_pattern_action(self, hwnd, selector, pattern_action, **kwargs):
+            actions.append((int(hwnd), dict(selector), pattern_action))
+            return {"found": True, "dispatched": True}
+
+    class _FakeCu:
+        @staticmethod
+        def get_uia_backend():
+            return _FakeUia()
+
+    monkeypatch.setattr(tc, "IS_WINDOWS", True)
+    monkeypatch.setattr(tc, "_yh_load_cu_adapter", lambda: _FakeCu)
+    monkeypatch.setattr(tc, "_yh_find_happ_wpf_child", lambda h: 36833332)
+    monkeypatch.setattr(tc, "_yh_main_pids", lambda: [27744])
+    monkeypatch.setattr(tc, "_top_level_windows", lambda: [9001, 12345])
+    monkeypatch.setattr(tc, "_process_id", lambda h: 27744)
+    monkeypatch.setattr(tc, "_is_visible", lambda h: True)
+    monkeypatch.setattr(tc.time, "sleep", lambda s: None)
+
+    steps: list[dict] = []
+    hit, ok = tc._yh_wpf_dropdown_uia_click(
+        12345,
+        "acct2",
+        {"text": "广发证券－曾*▼", "x": 812.0, "y": 64.0},
+        steps,
+        click_even_if_logged_in=True,
+    )
+    assert ok is True
+    assert hit is not None and hit["already_logged_in"] is True
+    assert actions[0][0] == 36833332
+    assert actions[1][0] == 9001
+    assert any(s.get("step") == "uia_click_dropdown_account_acct2" for s in steps)

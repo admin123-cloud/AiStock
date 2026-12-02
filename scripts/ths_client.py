@@ -2695,6 +2695,8 @@ def _yh_wpf_dropdown_uia_click(
     acct: str,
     trade_hit: Mapping[str, Any],
     steps: list[dict[str, Any]],
+    *,
+    click_even_if_logged_in: bool = False,
 ) -> tuple[Optional[dict[str, Any]], bool]:
     """零鼠标后台 UIA 尝试展开 WPF 顶栏账号菜单并点击目标账号（耐受 RDP 最小化/锁屏）。"""
     if not IS_WINDOWS:
@@ -2703,61 +2705,48 @@ def _yh_wpf_dropdown_uia_click(
     if cu is None or not hasattr(cu, "get_uia_backend"):
         return None, False
     uia = cu.get_uia_backend()
-    if uia is None:
+    if uia is None or not hasattr(uia, "scan_tree") or not hasattr(uia, "perform_pattern_action"):
         return None, False
 
     target_hwnd = _yh_find_happ_wpf_child(int(hwnd)) or int(hwnd)
     meta = YH_ACCOUNTS.get(acct, {})
     btn_txt = str(trade_hit.get("text") or "").replace(" ", "")
 
-    def _walk_uia_nodes(root_elem: Any, max_nodes: int = 160) -> list[Any]:
-        out: list[Any] = []
-        try:
-            walker = uia._automation.ControlViewWalker
-            q = [root_elem]
-            while q and len(out) < max_nodes:
-                cur = q.pop(0)
-                out.append(cur)
-                try:
-                    ch = walker.GetFirstChildElement(cur)
-                    while ch is not None and len(out) + len(q) < max_nodes:
-                        q.append(ch)
-                        ch = walker.GetNextSiblingElement(ch)
-                except Exception:  # noqa: BLE001
-                    pass
-        except Exception:  # noqa: BLE001
-            pass
-        return out
-
-    def _try_trigger(elem: Any) -> Optional[str]:
-        for pat_id, method, label in (
-            (10005, "Expand", "uia_expand"),   # ExpandCollapsePatternId
-            (10000, "Invoke", "uia_invoke"),   # InvokePatternId
-            (10010, "Select", "uia_select"),   # SelectionItemPatternId
-        ):
+    def _trigger_node(sh: int, node: Mapping[str, Any]) -> Optional[str]:
+        raw_name = str(node.get("name") or "").strip()
+        if not raw_name:
+            return None
+        selector: dict[str, Any] = {"name": raw_name, "match_index": 0}
+        if node.get("automation_id"):
+            selector["automation_id"] = str(node["automation_id"])
+        for pat_act in ("invoke", "select", "toggle"):
             try:
-                pat = elem.GetCurrentPattern(pat_id)
-                if pat is not None:
-                    getattr(pat, method)()
-                    return label
+                res = uia.perform_pattern_action(int(sh), selector, pat_act, max_depth=6, max_nodes=350)
+                if isinstance(res, dict) and res.get("dispatched"):
+                    return f"uia_{pat_act}"
             except Exception:  # noqa: BLE001
                 continue
+        rect = node.get("rect")
+        if isinstance(rect, (list, tuple)) and len(rect) == 4:
+            try:
+                cx = (float(rect[0]) + float(rect[2])) / 2.0
+                cy = (float(rect[1]) + float(rect[3])) / 2.0
+                sl, st, _sr, _sb = _rect(int(sh))
+                if _yh_post_bg_mouse(int(sh), [cx - sl, cy - st], click=True) is not None:
+                    return "uia_rect_bg_click"
+            except Exception:  # noqa: BLE001
+                pass
         return None
 
     try:
-        root_el = uia._automation.ElementFromHandle(int(target_hwnd))
-        if root_el is None:
-            return None, False
+        nodes, _meta = uia.scan_tree(int(target_hwnd), max_depth=6, max_nodes=300, visible_only=True)
         trigger_used = None
-        for el in _walk_uia_nodes(root_el, 180):
-            try:
-                nm = str(el.CurrentName or "").replace(" ", "")
-            except Exception:  # noqa: BLE001
-                continue
+        for nd in nodes or []:
+            nm = str(nd.get("name") or "").replace(" ", "")
             if not nm:
                 continue
             if (btn_txt and btn_txt[:4] in nm) or ("广发证券" in nm) or nm == "交易":
-                trigger_used = _try_trigger(el)
+                trigger_used = _trigger_node(int(target_hwnd), nd)
                 if trigger_used:
                     steps.append({"step": f"uia_open_trade_menu_{acct}", "name": nm, "via": trigger_used})
                     break
@@ -2765,35 +2754,31 @@ def _yh_wpf_dropdown_uia_click(
             return None, False
         time.sleep(0.55)
 
-        # 搜索目标账号菜单项（可能在当前 WPF 树或同进程顶层悬浮窗中）
-        search_roots = [root_el]
+        search_hwnds = [int(target_hwnd)]
         try:
             pids = set(_yh_main_pids())
             for wh in _top_level_windows():
-                if _process_id(wh) in pids and _is_visible(wh) and int(wh) != int(hwnd):
-                    el_w = uia._automation.ElementFromHandle(int(wh))
-                    if el_w is not None:
-                        search_roots.append(el_w)
+                if _process_id(wh) in pids and _is_visible(wh) and int(wh) not in (int(hwnd), int(target_hwnd)):
+                    search_hwnds.insert(0, int(wh))
         except Exception:  # noqa: BLE001
             pass
 
-        for sr in search_roots:
-            for el in _walk_uia_nodes(sr, 200):
-                try:
-                    nm = str(el.CurrentName or "").replace(" ", "")
-                except Exception:  # noqa: BLE001
-                    continue
+        owner_tok = str(meta.get("owner") or "")
+        for sh in search_hwnds:
+            sh_nodes, _ = uia.scan_tree(int(sh), max_depth=6, max_nodes=300, visible_only=True)
+            for nd in sh_nodes or []:
+                nm = str(nd.get("name") or "").replace(" ", "")
                 if not nm:
                     continue
-                owner_tok = str(meta.get("owner") or "")
                 if owner_tok and owner_tok in nm and any(t in nm for t in ("广发", "证券", "曾", "王")):
-                    if "已登录" in nm:
+                    already = "已登录" in nm
+                    if already and not click_even_if_logged_in:
                         steps.append({"step": f"uia_account_already_logged_in_{acct}", "name": nm})
                         return {"text": nm, "already_logged_in": True, "x": float(trade_hit.get("x") or 0.0), "y": float(trade_hit.get("y") or 0.0)}, True
-                    act = _try_trigger(el)
+                    act = _trigger_node(int(sh), nd)
                     if act:
-                        steps.append({"step": f"uia_click_dropdown_account_{acct}", "name": nm, "via": act})
-                        return {"text": nm, "already_logged_in": False, "x": float(trade_hit.get("x") or 0.0), "y": float(trade_hit.get("y") or 0.0)}, True
+                        steps.append({"step": f"uia_click_dropdown_account_{acct}", "name": nm, "via": act, "target_hwnd": int(sh)})
+                        return {"text": nm, "already_logged_in": already, "x": float(trade_hit.get("x") or 0.0), "y": float(trade_hit.get("y") or 0.0)}, True
         return None, False
     except Exception as exc:  # noqa: BLE001
         steps.append({"step": f"uia_dropdown_err_{acct}", "error": type(exc).__name__})
@@ -3071,7 +3056,9 @@ def _yh_login_accounts_via_quote_dropdown(
 
         if acct_hit is None:
             # 优先走零鼠标后台 UIA 展开 WPF 菜单（耐受 RDP 最小化/锁屏）；失败再回退受控鼠标兜底
-            uia_hit, uia_clicked = _yh_wpf_dropdown_uia_click(hwnd, acct, trade_hit, steps)
+            uia_hit, uia_clicked = _yh_wpf_dropdown_uia_click(
+                hwnd, acct, trade_hit, steps, click_even_if_logged_in=(idx >= len(acct_list) - 1),
+            )
             if uia_clicked and uia_hit is not None:
                 if uia_hit.get("already_logged_in") and idx < len(acct_list) - 1:
                     time.sleep(0.3)
@@ -3129,6 +3116,13 @@ def _yh_login_accounts_via_quote_dropdown(
         steps.append({"step": f"click_dropdown_account_{acct}", "hit": acct_hit, **click_a})
 
         logged_panel = _wait_panel_settled()
+        if logged_panel is None:
+            # 若后台 PostMessageW 点击悬浮窗仍未唤起面板，补走零鼠标 UIA Pattern 触发
+            uia_hit2, uia_clicked2 = _yh_wpf_dropdown_uia_click(
+                hwnd, acct, trade_hit, steps, click_even_if_logged_in=True,
+            )
+            if uia_clicked2 and uia_hit2 is not None:
+                logged_panel = _wait_panel_settled()
         steps.append({
             "step": f"panel_settled_{acct}",
             "logged_in": logged_panel is not None,
@@ -3357,6 +3351,30 @@ def _yh_deepest_child_at(root_hwnd: int, sx: int, sy: int) -> int:
     return cur
 
 
+def _yh_popup_target_at(main_hwnd: int, sx: int, sy: int) -> int:
+    """命中 (sx, sy) 处同进程顶层悬浮/下拉窗（如 WPF Popup HwndWrapper）；无则回退 main_hwnd 子窗。"""
+    try:
+        pids = set(_yh_main_pids())
+        main_pid = _process_id(int(main_hwnd))
+        if main_pid:
+            pids.add(int(main_pid))
+        for wh in _top_level_windows():
+            wi = int(wh)
+            if wi == int(main_hwnd) or not _is_visible(wi):
+                continue
+            if _process_id(wi) not in pids:
+                continue
+            title = _window_text(wi)
+            if any(tok in title for tok in ("UAC_InputIndicatorOverlayWnd", "MSCTFIME", "Default IME")):
+                continue
+            l, t, r, b = _rect(wi)
+            if (r - l) >= 20 and (b - t) >= 20 and l <= sx <= r and t <= sy <= b:
+                return _yh_deepest_child_at(wi, sx, sy)
+    except Exception:  # noqa: BLE001
+        pass
+    return _yh_deepest_child_at(int(main_hwnd), sx, sy)
+
+
 def _yh_post_bg_mouse(hwnd: int, xy: Iterable[float], *, click: bool = True) -> Optional[dict[str, Any]]:
     """免物理鼠标、免抢前台焦点后台投递：向精确子窗客户区发送 PostMessageW(WM_MOUSEMOVE / LBUTTONDOWN / LBUTTONUP)。"""
     if not IS_WINDOWS or USER32 is None or not hasattr(USER32, "PostMessageW"):
@@ -3367,7 +3385,7 @@ def _yh_post_bg_mouse(hwnd: int, xy: Iterable[float], *, click: bool = True) -> 
     try:
         left, top, _right, _bottom = _rect(int(hwnd))
         sx, sy = int(left + float(coords[0])), int(top + float(coords[1]))
-        target = _yh_deepest_child_at(int(hwnd), sx, sy)
+        target = _yh_popup_target_at(int(hwnd), sx, sy)
         pt = wintypes.POINT(sx, sy)
         if hasattr(USER32, "ScreenToClient") and USER32.ScreenToClient(int(target), ctypes.byref(pt)):
             cx, cy = int(pt.x), int(pt.y)
