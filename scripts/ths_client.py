@@ -5724,9 +5724,7 @@ def _yh_ro_input_state() -> dict[str, Any]:
     delta = ((tick64 & 0xFFFFFFFF) - last) & 0xFFFFFFFF
     if delta >= 0x80000000 or last <= 0:
         raise ThsXiadanError("last-input clock anomaly")
-    foreground = int(user32.GetForegroundWindow())
-    if not foreground:
-        raise ThsXiadanError("foreground window unavailable")
+    foreground = int(user32.GetForegroundWindow() or 0)
     return {"idle_ms": int(delta), "last_input_tick": last,
             "foreground_hwnd": foreground}
 

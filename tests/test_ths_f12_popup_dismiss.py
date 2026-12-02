@@ -220,3 +220,33 @@ def test_yh_enum_hidden_panels_finds_invisible_trade_panel_only(monkeypatch) -> 
     res = tc._yh_enum_hidden_panels()
     assert [r["hwnd"] for r in res] == [1004]
     assert res[0]["hidden"] is True
+
+
+def test_yh_ro_input_state_allows_zero_foreground_when_desktop_unfocused(monkeypatch) -> None:
+    """RDP 最小化/无焦点桌面时 GetForegroundWindow() 返回 0，_yh_ro_input_state 应返回 foreground_hwnd=0 而非报错。"""
+    import ctypes
+
+    class _FakeUser32:
+        def GetLastInputInfo(self, ptr):
+            ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint))[1] = 1000
+            return 1
+
+        def GetForegroundWindow(self):
+            return 0
+
+    class _FakeTick:
+        restype = None
+
+        def __call__(self):
+            return 8000
+
+    class _FakeKernel32:
+        GetTickCount64 = _FakeTick()
+
+    monkeypatch.setattr(tc, "USER32", _FakeUser32())
+    monkeypatch.setattr(ctypes.windll, "user32", _FakeUser32())
+    monkeypatch.setattr(ctypes.windll, "kernel32", _FakeKernel32())
+
+    st = tc._yh_ro_input_state()
+    assert st["foreground_hwnd"] == 0
+    assert st["idle_ms"] == 7000
