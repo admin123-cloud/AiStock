@@ -370,6 +370,11 @@ def evaluate_panic_campaign_state(
         confirm_bar_dt: Optional[str] = None
         confirm_source = "pending_15m_close"
         has_15m_confirm = False
+        is_violation = bool(p_copy.get("screening_violation"))
+        violation_note = str(p_copy.get("violation_note") or "AI 排雷硬禁买遗留持仓")
+
+        hist_exit_action: Optional[str] = str(p_copy.get("exit_triggered_action") or "").strip() or None
+        hist_exit_reason: str = str(p_copy.get("exit_triggered_reason") or "").strip()
 
         raw_bars = bars_15m_by_code.get(c6) if isinstance(bars_15m_by_code, Mapping) else None
         if raw_bars:
@@ -384,6 +389,25 @@ def evaluate_panic_campaign_state(
                     if b_close > peak_val:
                         peak_val = b_close
                         peak_ts = f"{b_date} {b_hm}:00"
+                    if hist_exit_action is None and entry_px > 0:
+                        b_pnl = round((b_close / entry_px - 1.0) * 100.0, 2)
+                        b_peak_gain = round((peak_val / entry_px - 1.0) * 100.0, 2)
+                        b_dd = round((b_close / peak_val - 1.0) * 100.0, 2) if peak_val > 0 else 0.0
+                        b_dt = f"{b_date} {b_hm}"
+                        if b_pnl <= HARD_STOP_PCT:
+                            hist_exit_action = "SELL_VIOLATION_STOP" if is_violation else "EXIT_HARD_STOP"
+                            hist_exit_reason = (
+                                f"排雷违规持仓且 15m 收盘({b_dt})已触发 {HARD_STOP_PCT:.0f}% 硬止损（{b_pnl:+.2f}%），立即清退"
+                                if is_violation
+                                else f"15m 收盘({b_dt})触及冰点 B 档 {HARD_STOP_PCT:.0f}% 硬止损（成本 ¥{entry_px:.2f} → 15m收 ¥{b_close:.2f}，{b_pnl:+.2f}%）"
+                            )
+                        elif (not is_violation) and b_peak_gain >= TRAIL_ARM_PCT and b_dd <= TRAIL_DD_PCT:
+                            b_trail_px = round(peak_val * (1.0 + TRAIL_DD_PCT / 100.0), 2)
+                            hist_exit_action = "EXIT_TRAILING_STOP"
+                            hist_exit_reason = (
+                                f"15m 收盘({b_dt})触及冰点 B 档追踪止盈"
+                                f"（15m峰值 +{b_peak_gain:.1f}% → 收盘回撤 {b_dd:.1f}%，跌破 ¥{b_trail_px:.2f}）"
+                            )
                 eff_peak = round(peak_val, 3)
                 if round(prev_peak, 3) != eff_peak or p_copy.get("peak_source") != "15m_close":
                     p_copy["peak_price"] = eff_peak
@@ -425,15 +449,17 @@ def evaluate_panic_campaign_state(
         trail_arm_px = round(entry_px * (1.0 + TRAIL_ARM_PCT / 100.0), 2) if entry_px > 0 else None
         trail_armed = peak_gain_pct >= TRAIL_ARM_PCT
         trail_stop_px = round(eff_peak * (1.0 + TRAIL_DD_PCT / 100.0), 2) if (trail_armed and eff_peak > 0) else None
-        is_violation = bool(p_copy.get("screening_violation"))
-        violation_note = str(p_copy.get("violation_note") or "AI 排雷硬禁买遗留持仓")
 
         action = "HOLD_BTIER"
         exit_reason = ""
         bypass_floor_guard = False
 
         if is_violation:
-            if held_days >= 1 and confirm_pnl_pct is not None and confirm_pnl_pct <= HARD_STOP_PCT:
+            if hist_exit_action == "SELL_VIOLATION_STOP":
+                action = "SELL_VIOLATION_STOP"
+                exit_reason = hist_exit_reason
+                bypass_floor_guard = True
+            elif held_days >= 1 and confirm_pnl_pct is not None and confirm_pnl_pct <= HARD_STOP_PCT:
                 action = "SELL_VIOLATION_STOP"
                 exit_reason = f"排雷违规持仓且 15m 收盘({confirm_bar_dt})已触发 {HARD_STOP_PCT:.0f}% 硬止损（{confirm_pnl_pct:+.2f}%），立即清退"
                 bypass_floor_guard = True
@@ -443,6 +469,10 @@ def evaluate_panic_campaign_state(
                 bypass_floor_guard = False
         elif held_days == 0:
             action = "HOLD_T0"
+        elif hist_exit_action in ("EXIT_HARD_STOP", "EXIT_TRAILING_STOP"):
+            action = hist_exit_action
+            exit_reason = hist_exit_reason
+            bypass_floor_guard = True
         elif confirm_pnl_pct is not None and confirm_pnl_pct <= HARD_STOP_PCT:
             action = "EXIT_HARD_STOP"
             exit_reason = (
@@ -465,6 +495,12 @@ def evaluate_panic_campaign_state(
             action = "EXIT_TIME_STOP"
             exit_reason = f"已达冰点最长持仓窗口 T+{held_days}/{max_hold}（截止 {exit_deadline} 尾盘），时间止损离场"
             bypass_floor_guard = True
+
+        if action in ("EXIT_HARD_STOP", "EXIT_TRAILING_STOP", "SELL_VIOLATION_STOP"):
+            if p_copy.get("exit_triggered_action") != action:
+                p_copy["exit_triggered_action"] = action
+                p_copy["exit_triggered_reason"] = exit_reason
+                dirty = True
 
         item_eval = {
             "code": c6,

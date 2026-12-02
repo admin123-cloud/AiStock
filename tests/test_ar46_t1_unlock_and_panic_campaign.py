@@ -458,3 +458,39 @@ def test_panic_campaign_a0_15m_hard_stop_and_cache_slot_rollover(tmp_path: Path)
         pc.fetch_panic_15m_bars(["301697"], now_bj=datetime(2026, 11, 30, 10, 15, 1, tzinfo=BJ_TZ))
         assert calls["n"] == 2  # 跨 10:15 整点立即刷新
     pc._M15_CACHE.clear()
+
+
+def test_panic_campaign_exit_trigger_latched_across_subsequent_15m_bounce(tmp_path: Path):
+    """复现 2026-12-02 600801 案例：11:30 15m 收盘已触发 -6% 硬止损，14:00 反弹至 -5.99% 绝不能撤回卖出指令。"""
+    _seed_campaign(tmp_path)
+    holdings = [{"code": "600801", "name": "华新建材", "shares": 400, "current_price": 25.48, "cost_price": 27.188}]
+    bars = {
+        "600801": [
+            {"datetime": "2026-11-26 15:00", "close": 27.20},
+            {"datetime": "2026-12-02 11:30", "close": 25.45},  # -6.39% 触发硬止损
+            {"datetime": "2026-12-02 14:00", "close": 25.56},  # -5.99% 微弱反抽
+        ]
+    }
+    st = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"600801": 25.48},
+        breadth_pct=31.0,
+        now_bj=datetime(2026, 12, 2, 14, 4, 0, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=True,
+        bars_15m_by_code=bars,
+    )
+    assert st["positions"]["600801"]["action"] == "EXIT_HARD_STOP"
+    assert st["positions"]["600801"]["bypass_floor_guard"] is True
+    assert "2026-12-02 11:30" in st["positions"]["600801"]["exit_reason"]
+
+    # 无 bars 回退或后续继续查询也应保持不可逆锁存
+    st2 = evaluate_panic_campaign_state(
+        holdings=holdings,
+        live_prices={"600801": 25.60},
+        breadth_pct=31.0,
+        now_bj=datetime(2026, 12, 2, 14, 10, 0, tzinfo=BJ_TZ),
+        base_dir=tmp_path,
+        persist_updates=False,
+    )
+    assert st2["positions"]["600801"]["action"] == "EXIT_HARD_STOP"
