@@ -566,3 +566,54 @@ def test_acct1_intraday_session_allows_1131_close_check_blocks_1141():
     assert _in_intraday_session(t1131, for_buy=False) is True
     assert _in_intraday_session(t1131, for_buy=True) is False
     assert _in_intraday_session(t1141, for_buy=False) is False
+
+
+def test_acct2_ar48_live_alerts_dedup_and_bridge_source(tmp_path: Path):
+    from scripts.acct2_dryrun_runner import dispatch_acct2_ar48_live_alerts
+
+    sent: list[tuple[str, str, str]] = []
+
+    def _fake_notify(title: str, body: str, *, dedup_key: str | None = None):
+        sent.append((title, body, dedup_key or ""))
+        return {"ok": True, "detail": "ok"}
+
+    mock_plan = {
+        "regime": "balanced",
+        "regime_label": "横盘平衡·结构轮动",
+        "account": {"total_assets": 14153.05, "available_cash": 14153.05},
+        "sell_orders": [],
+        "buy_orders": [
+            {
+                "code": "511260",
+                "name": "十年国债ETF",
+                "immediate_shares": 100,
+                "limit_price": 136.534,
+                "target_weight_pct": 88.6,
+                "stop_loss_price": 135.934,
+                "max_buy_price": 138.305,
+                "buy_price_status": "ok",
+                "reason": "AR4.8 逆波泊车",
+            }
+        ],
+    }
+    r1 = dispatch_acct2_ar48_live_alerts(
+        runtime_dir=tmp_path,
+        trade_date="2026-12-03",
+        mode="intraday",
+        plan_override=mock_plan,
+        notify_fn=_fake_notify,
+    )
+    assert r1["pushed_count"] == 1
+    assert "【🟢 acct2·AI决策 买入】十年国债ETF(511260) 100股" in sent[0][0]
+    assert sent[0][2] == "acct2_ar48_2026-12-03:BUY:511260:100"
+
+    # 同日同标的同股数二次巡检不刷屏
+    r2 = dispatch_acct2_ar48_live_alerts(
+        runtime_dir=tmp_path,
+        trade_date="2026-12-03",
+        mode="intraday",
+        plan_override=mock_plan,
+        notify_fn=_fake_notify,
+    )
+    assert r2["pushed_count"] == 0
+    assert len(sent) == 1

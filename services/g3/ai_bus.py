@@ -59,12 +59,10 @@ def touch_session_heartbeat(agent_label: str = "antigravity_session") -> dict[st
         "heartbeat_ts": time.time(),
     }
     _atomic_write_json(root / "session_heartbeat.json", payload)
-    # 恢复在线后重置离线告警状态，保证下次再次掉线时第一时间告警
+    # 仅记录心跳恢复时间，保留 offline_alerted 标记交由 check_session_and_alert 触发成对恢复通知后再复位
     alert_file = root / "alert_state.json"
     st = _read_json(alert_file)
     if isinstance(st, dict) and st.get("offline_alerted"):
-        st["offline_alerted"] = False
-        st["last_offline_ts"] = 0.0
         st["recovered_at"] = payload["heartbeat_at"]
         _atomic_write_json(alert_file, st)
     return payload
@@ -129,11 +127,64 @@ def notify_ai_session_alert(
     return {"ok": True, "skipped": False, "outcomes": outcomes}
 
 
+def notify_ai_session_recovered(
+    *,
+    hb_at: Optional[str] = None,
+    last_offline_at: Optional[str] = None,
+    notify_fn: Any = None,
+) -> dict[str, Any]:
+    """当曾触发离线告警的 Antigravity 会话恢复在线时，自动推送微信 + QQ 邮箱恢复闭环通知。"""
+    now_str = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    title = "✅ AiStock AI参谋已恢复在线（recovered）"
+    body = "\n".join([
+        f"- 恢复时间：{now_str}",
+        f"- 上次离线告警：{last_offline_at or '无记录'}",
+        f"- 最新会话心跳：{hb_at or now_str}",
+        "- 系统状态：微信双通道与 AI Bus 监听已恢复在线，继续自动巡检与处理队列。",
+    ])
+    outcomes: dict[str, Any] = {}
+    if notify_fn is not None:
+        outcomes["wechat"] = notify_fn("ilink_bridge", title, body)
+        outcomes["qq_email"] = notify_fn("qq_email", title, body)
+    else:
+        try:
+            from services.trading.t_notify import load_notify_config, send_wechat_notification
+
+            base_cfg = load_notify_config()
+            outcomes["wechat"] = send_wechat_notification(title, body, config={**base_cfg, "channel": "ilink_bridge"})
+            outcomes["qq_email"] = send_wechat_notification(title, body, config={**base_cfg, "channel": "qq_email"})
+        except Exception as exc:  # noqa: BLE001
+            outcomes["error"] = f"{type(exc).__name__}: {exc}"
+    return {"ok": True, "outcomes": outcomes}
+
+
 def check_session_and_alert(*, cooldown_sec: float = 1800.0, notify_fn: Any = None) -> dict[str, Any]:
-    """供调度器定时巡检调用：发现会话离线立即触发微信 + 邮箱双告警。"""
+    """供调度器定时巡检调用：离线立即告警，恢复在线自动补发成对恢复通知。"""
     online, hb_at = is_session_online()
     if online:
-        return {"online": True, "heartbeat_at": hb_at, "alerted": False}
+        root = _bus_root()
+        alert_file = root / "alert_state.json"
+        st = _read_json(alert_file)
+        if isinstance(st, dict) and st.get("offline_alerted"):
+            rec_res = notify_ai_session_recovered(
+                hb_at=hb_at,
+                last_offline_at=str(st.get("last_offline_at") or "") or None,
+                notify_fn=notify_fn,
+            )
+            now_str = datetime.now(BJ_TZ).strftime("%Y-%m-%d %H:%M:%S")
+            st["offline_alerted"] = False
+            st["last_offline_ts"] = 0.0
+            st["recovered_at"] = now_str
+            st["last_recovered_ts"] = time.time()
+            _atomic_write_json(alert_file, st)
+            return {
+                "online": True,
+                "heartbeat_at": hb_at,
+                "alerted": False,
+                "recovered_alerted": True,
+                "recovery_result": rec_res,
+            }
+        return {"online": True, "heartbeat_at": hb_at, "alerted": False, "recovered_alerted": False}
     res = notify_ai_session_alert(
         reason="offline",
         detail="交易时段巡检检测到 Antigravity 在线监听心跳已中断（超过 35 秒无心跳）。",

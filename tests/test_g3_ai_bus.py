@@ -40,8 +40,26 @@ def test_ai_bus_submit_wait_respond_and_heartbeat(tmp_path, monkeypatch) -> None
     assert chk_cool["alerted"] is False
     assert len(sent_alerts) == 2
 
-    # 2. 刷新心跳后在线，自动复位离线冷却；提交异步任务落盘至 pending/
+    # 2. 刷新心跳后在线，自动触发一次成对恢复通知（不刷屏）；提交异步任务落盘至 pending/
     ai_bus.touch_session_heartbeat()
+    rec_events: list[tuple[str, str]] = []
+    chk_rec = ai_bus.check_session_and_alert(
+        cooldown_sec=1800.0,
+        notify_fn=lambda ch, t, b: (rec_events.append((ch, t)), {"ok": True})[1],
+    )
+    assert chk_rec["online"] is True
+    assert chk_rec["recovered_alerted"] is True
+    assert [c for c, _ in rec_events] == ["ilink_bridge", "qq_email"]
+    assert "恢复在线" in rec_events[0][1]
+
+    # 再次巡检不应重复发恢复通知
+    chk_rec2 = ai_bus.check_session_and_alert(
+        cooldown_sec=1800.0,
+        notify_fn=lambda ch, t, b: (rec_events.append((ch, t)), {"ok": True})[1],
+    )
+    assert chk_rec2["recovered_alerted"] is False
+    assert len(rec_events) == 2
+
     st0 = ai_bus.get_bus_status()
     assert st0["session_online"] is True
 

@@ -55,31 +55,124 @@ from utils.common.paths import runtime_path
 DEFAULT_RUNTIME_DIR = runtime_path("acct2_managed")
 DEFAULT_SNAPSHOT_PATH = runtime_path("ths_read_account") / "latest_acct2.json"
 DEFAULT_T_TRACKER_DIR = runtime_path("t_tracker")
-DEFAULT_WEIXIN_BRIDGE_URL = os.getenv("AISTOCK_WEIXIN_BRIDGE_URL", "http://127.0.0.1:8789")
+DEFAULT_WEIXIN_BRIDGE_URL = os.getenv("AISTOCK_WEIXIN_BRIDGE_URL", "http://host.docker.internal:8789")
 
 
-def send_wechat_ilink(title: str, text: str, bridge_url: str = DEFAULT_WEIXIN_BRIDGE_URL, timeout: float = 6.0) -> dict[str, Any]:
-    """通过本机微信 ClawBot (ilink_bridge) 推送单向交易通知，异常静默降级不阻塞主流程。"""
-    base = (bridge_url or DEFAULT_WEIXIN_BRIDGE_URL).rstrip("/")
-    try:
-        payload = json.dumps(
-            {"title": title, "text": text, "source": "acct2_managed"},
-            ensure_ascii=False,
-        ).encode("utf-8")
-        req = urllib.request.Request(
-            f"{base}/send",
-            data=payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            res = json.loads(resp.read().decode("utf-8", errors="replace"))
-        return {"ok": bool(res.get("ok")), "detail": str(res.get("detail") or res)}
-    except urllib.error.HTTPError as exc:
-        body = exc.read().decode("utf-8", errors="replace")
-        return {"ok": False, "detail": f"HTTP {exc.code}: {body}"}
-    except Exception as exc:
-        return {"ok": False, "detail": f"notify_error: {exc}"}
+def send_wechat_ilink(
+    title: str,
+    text: str,
+    bridge_url: str = DEFAULT_WEIXIN_BRIDGE_URL,
+    timeout: float = 6.0,
+    dedup_key: str | None = None,
+) -> dict[str, Any]:
+    """通过微信 ClawBot (ilink_bridge) 推送单向交易通知，兼容容器内(host.docker.internal)与宿主机(127.0.0.1)。"""
+    raw_base = (bridge_url or DEFAULT_WEIXIN_BRIDGE_URL).rstrip("/")
+    candidates = [raw_base]
+    if "host.docker.internal" in raw_base:
+        candidates.append(raw_base.replace("host.docker.internal", "127.0.0.1"))
+    payload_obj: dict[str, Any] = {"title": title, "text": text, "source": "acct2_managed"}
+    if dedup_key:
+        payload_obj["dedup_key"] = dedup_key
+    payload = json.dumps(payload_obj, ensure_ascii=False).encode("utf-8")
+
+    last_err = ""
+    for base in candidates:
+        try:
+            req = urllib.request.Request(
+                f"{base}/send",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                res = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return {"ok": bool(res.get("ok")), "detail": str(res.get("detail") or res)}
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")
+            return {"ok": False, "detail": f"HTTP {exc.code}: {body}"}
+        except Exception as exc:
+            last_err = f"notify_error: {exc}"
+    return {"ok": False, "detail": last_err or "notify_error: unknown"}
+
+
+def dispatch_acct2_ar48_live_alerts(
+    *,
+    runtime_dir: Path,
+    trade_date: str,
+    mode: str = "intraday",
+    plan_override: dict[str, Any] | None = None,
+    notify_fn: Any = None,
+) -> dict[str, Any]:
+    """基于现役 AR4.8 唯一权威编排(acct2)推送可执行买/卖单至微信，按日+方向+代码+股数幂等去重。"""
+    if plan_override is not None:
+        plan = plan_override
+    else:
+        from services.mining.ar3_rebalance_compiler import compile_ar3_rebalance_plan
+
+        plan = compile_ar3_rebalance_plan(account_id="acct2", smooth_step=True, persist=False)
+
+    state_file = runtime_dir / "ar48_notified.json"
+    if state_file.is_file():
+        try:
+            pushed_doc = json.loads(state_file.read_text(encoding="utf-8"))
+            if not isinstance(pushed_doc, dict) or pushed_doc.get("date") != trade_date:
+                pushed_doc = {"date": trade_date, "keys": []}
+        except Exception:
+            pushed_doc = {"date": trade_date, "keys": []}
+    else:
+        pushed_doc = {"date": trade_date, "keys": []}
+    seen_keys: set[str] = set(str(k) for k in (pushed_doc.get("keys") or []))
+
+    sender = notify_fn or send_wechat_ilink
+    acct = plan.get("account") or {}
+    regime_label = str(plan.get("regime_label") or plan.get("regime") or "balanced")
+    pushed: list[dict[str, Any]] = []
+
+    for so in (plan.get("sell_orders") or []):
+        sh = int(so.get("suggested_shares") or 0)
+        if sh < 100 or so.get("blocked_t1"):
+            continue
+        code = str(so.get("code") or "")
+        key = f"{trade_date}:SELL:{code}:{sh}"
+        if key in seen_keys:
+            continue
+        title = f"【🔴 acct2·AI决策 卖出】{so.get('name')}({code}) {sh}股 @ {so.get('limit_price')}"
+        body = "\n".join([
+            f"- 账号：`acct2`（广发证券-王*美 · AR4.8 纯ETF镜像，零个股）",
+            f"- 操作：**卖出 {sh} 股** `{code}` {so.get('name')}（限价 `¥{so.get('limit_price')}`，约 `¥{so.get('est_amount', 0):,.2f}`）",
+            f"- 大盘：{regime_label}｜原因：{so.get('reason') or 'AR4.8 ETF 轮动/风控卖出'}",
+            "- 操作入口：请打开 `/g3/desk` 切换至 `acct2` 一键预填至同花顺核对下单。",
+        ])
+        res = sender(title, body, dedup_key=f"acct2_ar48_{key}")
+        pushed.append({"key": key, "ok": bool(res.get("ok")), "detail": res.get("detail")})
+        if res.get("ok"):
+            seen_keys.add(key)
+
+    for bo in (plan.get("buy_orders") or []):
+        sh = int(bo.get("immediate_shares") or 0)
+        if sh < 100 or bo.get("buy_price_status") == "above_max":
+            continue
+        code = str(bo.get("code") or "")
+        key = f"{trade_date}:BUY:{code}:{sh}"
+        if key in seen_keys:
+            continue
+        title = f"【🟢 acct2·AI决策 买入】{bo.get('name')}({code}) {sh}股 @ {bo.get('limit_price')}"
+        body = "\n".join([
+            f"- 账号：`acct2`（广发证券-王*美 · AR4.8 纯ETF镜像，零个股）",
+            f"- 账户：总资产 `¥{acct.get('total_assets', 0):,.2f}`｜可用现金 `¥{acct.get('available_cash', 0):,.2f}`",
+            f"- 操作：**买入 {sh} 股** `{code}` {bo.get('name')}（限价 `¥{bo.get('limit_price')}`，目标权重 `{bo.get('target_weight_pct')}%`）",
+            f"- 风控：止损/MA20 参考 `¥{bo.get('stop_loss_price')}`｜不追高上限 `¥{bo.get('max_buy_price')}`",
+            f"- 理由：{bo.get('reason') or 'AR4.8 防守 ETF 轮动'}",
+            "- 操作入口：请打开 `/g3/desk` 切换至 `acct2` 一键预填至同花顺核对下单。",
+        ])
+        res = sender(title, body, dedup_key=f"acct2_ar48_{key}")
+        pushed.append({"key": key, "ok": bool(res.get("ok")), "detail": res.get("detail")})
+        if res.get("ok"):
+            seen_keys.add(key)
+
+    if pushed:
+        save_json(state_file, {"date": trade_date, "mode": mode, "keys": sorted(seen_keys)})
+    return {"ok": True, "pushed_count": len(pushed), "pushed": pushed}
 
 
 def notify_paper_fill_wechat(fill: dict[str, Any], state: Acct2State, bridge_url: str = DEFAULT_WEIXIN_BRIDGE_URL) -> dict[str, Any]:
@@ -325,20 +418,10 @@ def cmd_premarket(args: argparse.Namespace) -> int:
     )
     print(f"[OK] 盘前计划已生成：{md_path}")
     if not getattr(args, "no_notify", False):
-        intent_brief = (
-            "\n".join(f"  • [{i.side.upper()}] {i.code} {i.name} {i.qty}股@{i.limit_price}（{i.reason}）" for i in intents)
-            if intents
-            else "  • 暂无预触发指令，盘中每10分钟巡检监控"
-        )
-        send_wechat_ilink(
-            f"【📋 acct2全权托管·盘前计划】{trade_date}",
-            (
-                f"- 总资产：`{state.total_assets:.2f}` 元｜现金 `{state.cash:.2f}`｜仓位 `{state.market_value/max(state.total_assets,1)*100:.1f}%`\n"
-                f"- 回撤：`{-state.drawdown_from_hwm*100:.2f}%`（档位 `{tier}`，-12%红线 `{state.hwm_assets*(1-cfg.dd_red_pct):.2f}`）\n"
-                f"- 市场宽度：`{breadth.above_ma20_pct:.1f}%`（`{breadth.level}`）→ 目标仓位上限 `{pos_cap*100:.0f}%`\n"
-                f"- 今日预案：\n{intent_brief}"
-            ),
-        )
+        try:
+            dispatch_acct2_ar48_live_alerts(runtime_dir=runtime_dir, trade_date=trade_date, mode="premarket")
+        except Exception as exc:
+            print(f"[WARN] acct2 AR4.8 盘前微信通知失败: {exc}")
     return 0
 
 
@@ -383,11 +466,8 @@ def cmd_intraday(args: argparse.Namespace) -> int:
         )
         if gate.approved and q is not None:
             fill = execute_paper_order(intent, q, state, cfg, trade_date, now)
-            notify_res = (
-                {"ok": False, "detail": "skipped_no_notify"}
-                if getattr(args, "no_notify", False)
-                else notify_paper_fill_wechat(fill, state)
-            )
+            # 旧模拟账本(510300等)不再直接推微信，统一由下方 AR4.8 实盘编排推微信以免与现役方案A打架
+            notify_res = {"ok": False, "detail": "superseded_by_ar48_live_notifier"}
             fill["wechat_notify"] = notify_res
             executed.append(fill)
             append_jsonl(
@@ -411,6 +491,12 @@ def cmd_intraday(args: argparse.Namespace) -> int:
             append_jsonl(runtime_dir / "orders_journal.jsonl", rec)
 
     _save_state(runtime_dir, state)
+    ar48_alerts = {"ok": True, "pushed_count": 0, "pushed": []}
+    if not getattr(args, "no_notify", False):
+        try:
+            ar48_alerts = dispatch_acct2_ar48_live_alerts(runtime_dir=runtime_dir, trade_date=trade_date, mode="intraday")
+        except Exception as exc:
+            ar48_alerts = {"ok": False, "error": str(exc)}
     summary = {
         "trade_date": trade_date,
         "ts": now.isoformat(timespec="seconds"),
@@ -422,6 +508,7 @@ def cmd_intraday(args: argparse.Namespace) -> int:
         "rejected_count": len(rejected),
         "executed": executed,
         "rejected": rejected,
+        "ar48_alerts": ar48_alerts,
     }
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     return 0
