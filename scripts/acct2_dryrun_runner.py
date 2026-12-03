@@ -107,9 +107,16 @@ def dispatch_acct2_ar48_live_alerts(
     if plan_override is not None:
         plan = plan_override
     else:
+        from services.g3.market_regime_gate import evaluate_market_regime_gate
         from services.mining.ar3_rebalance_compiler import compile_ar3_rebalance_plan
 
-        plan = compile_ar3_rebalance_plan(account_id="acct2", smooth_step=True, persist=False)
+        market_gate = evaluate_market_regime_gate()
+        plan = compile_ar3_rebalance_plan(
+            market_gate=market_gate,
+            account_id="acct2",
+            smooth_step=True,
+            persist=False,
+        )
 
     state_file = runtime_dir / "ar48_notified.json"
     if state_file.is_file():
@@ -559,21 +566,7 @@ def cmd_eod(args: argparse.Namespace) -> int:
     print(f"[OK] 盘后复盘已生成：{md_path}")
     brief_path = _write_evening_brief(runtime_dir, trade_date, record, state)
     print(f"[OK] 晚间复盘简报已自动生成（零 token）：{brief_path}")
-    if not getattr(args, "no_notify", False):
-        pos_str = (
-            "、".join(f"{p['name']}({p['code']}){p['qty']}股" for p in record["positions"])
-            if record["positions"]
-            else "空仓"
-        )
-        send_wechat_ilink(
-            f"【📊 acct2全权托管·日终复盘】{trade_date} 净值 {record['nav']:.4f}",
-            (
-                f"- 总资产：`{record['total_assets']:.2f}` 元（当日 `{record['daily_pnl_pct']:+.2f}%`）\n"
-                f"- 现金 / 持仓：`{record['cash']:.2f}` / `{record['market_value']:.2f}`（{pos_str}）\n"
-                f"- 动态回撤：`{record['drawdown_pct']:.2f}%`（档位 `{record['risk_tier']}`，累计费用 `{record['total_fees_paid']:.2f}` 元）\n"
-                f"- 对比躺平超额：`{record['excess_vs_hold_pct']:+.2f}%`｜沪深300净值：`{hs300_str}`"
-            ),
-        )
+    # 已全面收口至现役 AR4.8 实盘编排，严禁再把旧 state.json 模拟持仓推至微信干扰实盘
     print(json.dumps(record, ensure_ascii=False, indent=2))
     return 0
 

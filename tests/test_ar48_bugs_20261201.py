@@ -617,3 +617,16 @@ def test_acct2_ar48_live_alerts_dedup_and_bridge_source(tmp_path: Path):
     )
     assert r2["pushed_count"] == 0
     assert len(sent) == 1
+
+    # 验证不传 plan_override 时能正确调用 evaluate_market_regime_gate + compile_ar3_rebalance_plan
+    with patch("services.g3.market_regime_gate.evaluate_market_regime_gate", return_value={"regime": "balanced"}), \
+         patch("services.mining.ar3_rebalance_compiler.compile_ar3_rebalance_plan", return_value=mock_plan) as m_compile:
+        r3 = dispatch_acct2_ar48_live_alerts(
+            runtime_dir=tmp_path,
+            trade_date="2026-12-04",
+            mode="intraday",
+            notify_fn=_fake_notify,
+        )
+        assert r3["pushed_count"] == 1
+        assert m_compile.call_args.kwargs["market_gate"] == {"regime": "balanced"}
+        assert m_compile.call_args.kwargs["account_id"] == "acct2"
