@@ -781,8 +781,12 @@ def get_sector_detail(code: str):
         if not sector:
             raise HTTPException(status_code=404, detail=f"板块 {code} 不存在在")
 
-        # 成分股
-        stocks_query = session.query(SectorStock, Stock).outerjoin(
+        # 成分股（显式投影标量列，避免 ClickHouse stocks.id=0 触发 SQLAlchemy 实体身份映射覆盖后续行名称）
+        stocks_query = session.query(
+            SectorStock.stock_code,
+            Stock.name,
+            Stock.market,
+        ).outerjoin(
             Stock, SectorStock.stock_code == Stock.code
         ).filter(SectorStock.sector_code == code)
 
@@ -799,7 +803,7 @@ def get_sector_detail(code: str):
             trade_date = latest_date[0] if latest_date else None
 
         stock_pairs = stocks_query.all()
-        stock_codes = [ss.stock_code for ss, _ in stock_pairs]
+        stock_codes = [stock_code for stock_code, _name, _market in stock_pairs]
         kline_map = {}
         clickhouse_rows = None
         if trade_date:
@@ -808,11 +812,11 @@ def get_sector_detail(code: str):
                 kline_map = {row["code"]: row for row in clickhouse_rows}
 
         stocks = []
-        for ss, stock in stock_pairs:
+        for stock_code, stock_name, stock_market in stock_pairs:
             item = {
-                "code": ss.stock_code,
-                "name": stock.name if stock else ss.stock_code,
-                "market": stock.market if stock else None,
+                "code": stock_code,
+                "name": stock_name or stock_code,
+                "market": stock_market,
                 "change_pct": None,
                 "volume": None,
                 "amount": None
@@ -820,10 +824,10 @@ def get_sector_detail(code: str):
 
             # 如果有最近的交易日，查询该股票的K线数据
             if trade_date:
-                stock_kline = kline_map.get(ss.stock_code)
+                stock_kline = kline_map.get(stock_code)
                 if stock_kline is None and clickhouse_rows is None:
                     stock_kline = session.query(KlineDaily).filter(
-                        KlineDaily.code == ss.stock_code,
+                        KlineDaily.code == stock_code,
                         KlineDaily.trade_date == trade_date
                     ).first()
 
@@ -942,8 +946,14 @@ def get_sector_stocks(code: str, page: int = 1, page_size: int = 50):
         # 先统计总数
         total = session.query(SectorStock).filter(SectorStock.sector_code == code).count()
 
-        # 查询成分股
-        query = session.query(SectorStock, Stock).outerjoin(
+        # 查询成分股（显式投影标量列，避免 ClickHouse stocks.id=0 触发 SQLAlchemy 实体身份映射覆盖后续行名称）
+        query = session.query(
+            SectorStock.stock_code,
+            Stock.name,
+            Stock.market,
+            Stock.type,
+            Stock.industry,
+        ).outerjoin(
             Stock, SectorStock.stock_code == Stock.code
         ).filter(SectorStock.sector_code == code)
 
@@ -951,13 +961,13 @@ def get_sector_stocks(code: str, page: int = 1, page_size: int = 50):
         results = query.order_by(SectorStock.id).offset(offset).limit(page_size).all()
 
         stocks = []
-        for ss, stock in results:
+        for stock_code, stock_name, stock_market, stock_type, stock_industry in results:
             item = {
-                "code": ss.stock_code,
-                "name": stock.name if stock else ss.stock_code,
-                "market": stock.market if stock else None,
-                "type": stock.type if stock else None,
-                "industry": stock.industry if stock else None
+                "code": stock_code,
+                "name": stock_name or stock_code,
+                "market": stock_market,
+                "type": stock_type,
+                "industry": stock_industry,
             }
             stocks.append(item)
 
