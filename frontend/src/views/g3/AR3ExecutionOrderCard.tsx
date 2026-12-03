@@ -774,7 +774,7 @@ export default function AR3ExecutionOrderCard({
                   <TableHeader>目标仓位 / 现价</TableHeader>
                   <TableHeader>买入红线（跌破不买 / 不追高）</TableHeader>
                   <TableHeader>AI 10分钟动态判定</TableHeader>
-                  <TableHeader className="text-right">交易操作</TableHeader>
+                  <TableHeader className="sticky right-0 z-10 bg-zinc-950/95 text-right">交易操作</TableHeader>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -794,18 +794,18 @@ export default function AR3ExecutionOrderCard({
                             : undefined
                       }
                     >
-                      <TableCell className="whitespace-nowrap">
-                        <div className="flex items-center gap-2">
+                      <TableCell className="max-w-xs whitespace-normal align-top">
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-base font-bold text-white">{row.name}</span>
                           <span className="font-mono text-xs text-zinc-400">{row.code}</span>
                           <Badge color="blue">{row.source_label}</Badge>
                         </div>
-                        <div className="mt-0.5 text-xs text-zinc-400">
+                        <div className="mt-0.5 text-xs leading-relaxed text-zinc-400">
                           {row.qdii_notice ? `⚠️ ${row.qdii_notice}` : row.reason}
                         </div>
                       </TableCell>
 
-                      <TableCell className="whitespace-nowrap font-mono">
+                      <TableCell className="whitespace-nowrap align-top font-mono">
                         <div className="text-sm font-semibold text-white">
                           目标 {row.target_weight_pct.toFixed(1)}% · 现价 {fmtPx(row.ref_price, row.is_etf)}
                         </div>
@@ -814,7 +814,7 @@ export default function AR3ExecutionOrderCard({
                         </div>
                       </TableCell>
 
-                      <TableCell className="whitespace-nowrap font-mono text-xs">
+                      <TableCell className="max-w-[15rem] whitespace-normal align-top font-mono text-xs">
                         {row.min_buy_price != null && (
                           <div className={isBrokenMin ? 'font-bold text-red-300' : 'text-amber-300'}>
                             跌破 {fmtPx(row.min_buy_price, row.is_etf)} 放弃（{row.min_buy_reason}）
@@ -828,15 +828,15 @@ export default function AR3ExecutionOrderCard({
                         </div>
                       </TableCell>
 
-                      <TableCell className="max-w-sm whitespace-normal">
+                      <TableCell className="max-w-[14rem] whitespace-normal align-top">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <Badge color={toneToBadge(row.ai_status_tone)}>{row.ai_status_label}</Badge>
                           {row.live_10m_triggered && <Badge color="emerald">10m 实时触发</Badge>}
                         </div>
-                        <div className="mt-1 text-xs text-zinc-300">{row.ai_status_detail}</div>
+                        <div className="mt-1 text-xs leading-relaxed text-zinc-300">{row.ai_status_detail}</div>
                       </TableCell>
 
-                      <TableCell className="whitespace-nowrap text-right">
+                      <TableCell className="sticky right-0 z-10 whitespace-nowrap bg-zinc-950/95 text-right align-top">
                         {!row.can_execute || isBrokenMin ? (
                           <span
                             className={`inline-block rounded border px-2.5 py-1 text-xs ${
